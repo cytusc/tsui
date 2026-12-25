@@ -10,7 +10,41 @@ function ruleTarget(raw: string): string {
 
 const PROVIDER_PREFIX = 'list,https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/'
 
+/**
+ * 面板保存排序后会把 route.rules 按分组目标重写成连续块（TOML 中越靠后优先级越高）。
+ * 若每个目标恰好只连续出现一段，直接按块反推优先级；历史手写配置（目标交错）返回 null。
+ */
+function blockOrder(fields: Pick<Fields, 'route_rules'>): string[] | null {
+  const blocks: string[] = []
+  const seen = new Set<string>()
+  let prev = ''
+  for (const raw of fields.route_rules) {
+    const target = ruleTarget(raw)
+    if (target === prev) continue
+    if (seen.has(target)) return null
+    seen.add(target)
+    prev = target
+    blocks.push(target)
+  }
+  return blocks.reverse()
+}
+
 function legacyOrder(fields: Pick<Fields, 'route_rules' | 'lanes'>): string[] {
+  // 已按目标分块（例如家里云网关没有侧车 order 时）：块顺序本身就是优先级，避免旧推断把直连插到中间。
+  const blocks = blockOrder(fields)
+  if (blocks) {
+    const known = knownGroups(fields)
+    const ids = blocks.filter((id) => id !== 'proxy' && known.has(id))
+    const missing = [...known].filter((id) => id !== 'proxy' && !ids.includes(id))
+    const di = ids.indexOf('direct')
+    if (missing.length > 0) {
+      if (di >= 0) ids.splice(di, 0, ...missing)
+      else ids.push(...missing)
+    }
+    if (!ids.includes('direct')) ids.push('direct')
+    return ids
+  }
+
   const ids: string[] = []
   const seen = new Set<string>()
   const providers = fields.route_rules.filter((rule) => rule.startsWith(PROVIDER_PREFIX))
