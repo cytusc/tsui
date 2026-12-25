@@ -8,7 +8,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from 'react'
-import { ChevronRight, GripVertical, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
+import { ArrowUpDown, ChevronDown, ChevronRight, ChevronUp, GripVertical, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
 import { ConfirmDialog, NodePicker, Rtt } from '@/components/dialogs'
 import { Dot, PageHead, PillSelect } from '@/components/chrome'
 import { Badge } from '@/components/ui/badge'
@@ -154,6 +154,7 @@ export function Rules({ locate, onLocated }: { locate: LocateTarget | null; onLo
   const [renameErr, setRenameErr] = useState('')
   const [china, setChina] = useState(false)
   const [removing, setRemoving] = useState<RemoveTarget | null>(null)
+  const [orderOpen, setOrderOpen] = useState(false)
   const highlightRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
@@ -211,115 +212,29 @@ export function Rules({ locate, onLocated }: { locate: LocateTarget | null; onLo
     return map
   }, [fields])
 
-  // 优先级顺序 = 已保存的分组顺序或 route.rules 推断顺序；自建组、直连、国内直连均可拖动，漏网之鱼固定在最后。
+  // 优先级顺序 = 已保存的分组顺序或 route.rules 推断顺序；自建组、直连、国内直连均可调整，漏网之鱼固定在最后。
   const orderIds = useMemo<string[]>(() => {
     if (!fields) return []
     const ids = groupOrder(fields)
     return showChinaRow ? ids : ids.filter((id) => id !== 'domestic')
   }, [fields, showChinaRow])
 
-  // 拖拽排序状态
-  const rowRefs = useRef(new Map<string, HTMLDivElement>())
-  const dragState = useRef<{ id: string; over: number; pointerId: number } | null>(null)
-  const [drag, setDrag] = useState<{ id: string; over: number } | null>(null)
-  const [ghost, setGhost] = useState<{ id: string; x: number; y: number } | null>(null)
-
-  const commitOrder = async (next: string[], movedId: string) => {
-    const to = next.indexOf(movedId)
+  // 只在弹窗里点击「保存并应用」后提交一次顺序，写入配置并重新加载内核。
+  const saveOrder = async (next: string[]): Promise<boolean> => {
     try {
       const r = await runBusy(() => api.reorderGroups(next))
-      if (!r.ok) return notify('调整失败', r.error, 'error')
-      notify(
-        '已调整规则顺序',
-        r.applyError ??
-          (movedId === 'domestic'
-            ? `国内直连 移到第 ${to + 1} 位 · 已保存分组顺序`
-            : `${groupName(movedId)} 移到第 ${to + 1} 位 · 已同步写入配置规则顺序`),
-        r.applyError ? 'warning' : 'success',
-        4200,
-      )
-      await refresh(['fields'])
-    } catch (e) {
-      notify('调整失败', e instanceof Error ? e.message : undefined, 'error')
-      await refresh(['fields'])
-    }
-  }
-
-  const onHandleDown = (id: string) => (e: ReactPointerEvent<HTMLButtonElement>) => {
-    if (busy || dragState.current || e.button !== 0) return
-    e.preventDefault()
-    e.stopPropagation()
-    const handle = e.currentTarget
-    handle.setPointerCapture(e.pointerId)
-    const idx = orderIds.indexOf(id)
-    dragState.current = { id, over: idx, pointerId: e.pointerId }
-    setDrag({ id, over: idx })
-    setGhost({ id, x: e.clientX, y: e.clientY })
-  }
-
-  const onHandleMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
-    const d = dragState.current
-    if (!d || e.pointerId !== d.pointerId) return
-    let over = orderIds.length
-    for (let i = 0; i < orderIds.length; i++) {
-      const el = rowRefs.current.get(orderIds[i])
-      if (!el) continue
-      const r = el.getBoundingClientRect()
-      if (e.clientY < r.top + r.height / 2) {
-        over = i
-        break
+      if (!r.ok) {
+        notify('调整顺序失败', r.error, 'error')
+        return false
       }
+      notify('已保存分流组顺序', r.applyError ?? '已按新顺序写入配置并重新加载内核', r.applyError ? 'warning' : 'success', 4200)
+      await refresh(['fields', 'status'])
+      return true
+    } catch (e) {
+      notify('调整顺序失败', e instanceof Error ? e.message : undefined, 'error')
+      await refresh(['fields'])
+      return false
     }
-    d.over = over
-    setDrag((prev) => (prev && prev.id === d.id && prev.over === over ? prev : { id: d.id, over }))
-    setGhost({ id: d.id, x: e.clientX, y: e.clientY })
-  }
-
-  const finishDrag = (e: ReactPointerEvent<HTMLButtonElement>, commit: boolean) => {
-    const d = dragState.current
-    if (!d || e.pointerId !== d.pointerId) return
-    dragState.current = null
-    try {
-      e.currentTarget.releasePointerCapture(e.pointerId)
-    } catch {
-      /* 指针已释放 */
-    }
-    setDrag(null)
-    setGhost(null)
-    if (!commit) return
-    const from = orderIds.indexOf(d.id)
-    if (from < 0) return
-    let to = d.over
-    if (to > from) to -= 1
-    to = Math.max(0, Math.min(orderIds.length - 1, to))
-    if (to === from) return
-    const next = orderIds.slice()
-    next.splice(from, 1)
-    next.splice(to, 0, d.id)
-    void commitOrder(next, d.id)
-  }
-
-  const onHandleKey = (id: string) => (e: ReactKeyboardEvent<HTMLButtonElement>) => {
-    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
-    e.preventDefault()
-    if (busy) return
-    const from = orderIds.indexOf(id)
-    const to = e.key === 'ArrowUp' ? from - 1 : from + 1
-    if (from < 0 || to < 0 || to >= orderIds.length) return
-    const next = orderIds.slice()
-    next.splice(from, 1)
-    next.splice(to, 0, id)
-    void commitOrder(next, id)
-  }
-
-  // 插入指示线：落在第 i 行上沿（over === i），或最后一行下沿（over === len）；无变化的落点不显示。
-  const dropEdge = (i: number): 'before' | 'after' | null => {
-    if (!drag) return null
-    const from = orderIds.indexOf(drag.id)
-    if (drag.over === from || drag.over === from + 1) return null
-    if (drag.over === i) return 'before'
-    if (drag.over === orderIds.length && i === orderIds.length - 1) return 'after'
-    return null
   }
 
   if (!fields)
@@ -335,7 +250,6 @@ export function Rules({ locate, onLocated }: { locate: LocateTarget | null; onLo
   const isLane = lanes.includes(selected)
   const st = isLane ? status?.lanes.find((l) => l.name === selected) : undefined
   const customLane = isLane && !api.GROUPS.some((g) => g.id === selected)
-  const displayGroupName = (id: string) => (id === 'direct' && localConfig && !gatewayTools ? '局域网' : groupName(id))
 
   const countOf = (id: string): number => {
     if (id === 'direct') return (parsed.get('direct')?.length ?? 0) + fields.direct.length + fields.apps_direct.length
@@ -624,20 +538,23 @@ export function Rules({ locate, onLocated }: { locate: LocateTarget | null; onLo
       </ListCard>
 
       <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-[292px_minmax(0,1fr)]">
-        {/* 左：分流组列表（拖动排序 = 规则写入顺序） */}
-        <ListCard className={cn('min-w-0 lg:sticky lg:top-1', drag && 'select-none')}>
+        {/* 左：分流组列表（顺序 = 规则匹配优先级） */}
+        <ListCard className="min-w-0 lg:sticky lg:top-1">
           <ListHead>
             分流组
-            <span className="text-[11.5px] font-normal text-muted-foreground">{lanes.length} 个出口 · 拖动调整</span>
+            <span className="text-[11.5px] font-normal text-muted-foreground">{lanes.length} 个出口</span>
+            <Button variant="outline" size="sm" className="ml-auto" disabled={busy} onClick={() => setOrderOpen(true)}>
+              <ArrowUpDown className="size-3" /> 调整顺序
+            </Button>
           </ListHead>
           <div className="p-1.5">
-            {orderIds.map((id, i) => {
+            {orderIds.map((id) => {
               const isDomestic = id === 'domestic'
               return (
                 <GroupRow
                   key={id}
                   id={id}
-                  label={isDomestic ? '国内直连' : displayGroupName(id)}
+                  label={isDomestic ? '国内直连' : groupName(id)}
                   sub={
                     isDomestic
                       ? china
@@ -652,19 +569,6 @@ export function Rules({ locate, onLocated }: { locate: LocateTarget | null; onLo
                   count={isDomestic ? 0 : countOf(id)}
                   tone={isDomestic || id === 'direct' || id === 'block' || id === 'reject' ? 'idle' : laneTone(id)}
                   active={selected === id}
-                  dragging={drag?.id === id}
-                  dropEdge={dropEdge(i)}
-                  rowRef={(el) => {
-                    if (el) rowRefs.current.set(id, el)
-                    else rowRefs.current.delete(id)
-                  }}
-                  dragHandle={{
-                    onPointerDown: onHandleDown(id),
-                    onPointerMove: onHandleMove,
-                    onPointerUp: (e) => finishDrag(e, true),
-                    onPointerCancel: (e) => finishDrag(e, false),
-                    onKeyDown: onHandleKey(id),
-                  }}
                   onClick={() => {
                     setSelected(id)
                     setHighlight(null)
@@ -687,7 +591,7 @@ export function Rules({ locate, onLocated }: { locate: LocateTarget | null; onLo
             />
           </div>
           <ListFoot>
-            同类域名规则按<span className="font-medium text-fg-2">最具体者胜</span>匹配。拖动分组（含自建组）会同步重写配置中的规则写入顺序；「国内直连」仅保存列表位置，「漏网之鱼」固定在最后。
+            同类域名规则按<span className="font-medium text-fg-2">最具体者胜</span>匹配。点击「调整顺序」在弹窗中重排分流组优先级，保存后统一重写配置规则顺序并重新加载内核；「国内直连」仅保存列表位置，「漏网之鱼」固定在最后。
           </ListFoot>
         </ListCard>
 
@@ -695,7 +599,7 @@ export function Rules({ locate, onLocated }: { locate: LocateTarget | null; onLo
         <ListCard className="min-w-0">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-line-2 px-3.5 py-3">
             <h2 className="text-[15px] font-semibold leading-5 tracking-[-.01em]">
-              {isDirect && localConfig && !gatewayTools ? '局域网' : groupName(selected)}
+              {groupName(selected)}
             </h2>
             <span className="font-mono text-[11px] text-faint">{selected}</span>
             {isLane && st?.starting ? (
@@ -963,24 +867,244 @@ export function Rules({ locate, onLocated }: { locate: LocateTarget | null; onLo
         onSwitched={() => void refresh(['status', 'fields'])}
       />
 
-      {/* 拖拽时跟随指针的浮层 */}
-      {ghost && drag && (
-        <div className="pointer-events-none fixed z-[200] flex h-8 items-center gap-2 rounded-[10px] border border-line bg-card px-3 text-[12.5px] font-medium shadow-pop" style={{ left: ghost.x + 12, top: ghost.y - 16 }}>
-          <GripVertical className="size-3.5 text-primary" />
-          <span className="whitespace-nowrap">{groupName(ghost.id)}</span>
-          <span className="font-mono text-[10.5px] text-faint">{ghost.id}</span>
-        </div>
+      {orderOpen && (
+        <GroupOrderDialog
+          order={orderIds}
+          busy={busy}
+          labelOf={(id) => (id === 'domestic' ? '国内直连' : groupName(id))}
+          subOf={(id) =>
+            id === 'direct'
+              ? '直连 · 不走节点，经本机网络发出'
+              : id === 'block' || id === 'reject'
+                ? '拦截匹配域名'
+                : id === 'domestic'
+                  ? china
+                    ? '中国大陆 IPv4 网段 · 已启用'
+                    : '中国大陆 IPv4 网段 · 已关闭'
+                  : id === 'proxy'
+                    ? `兜底 · ${status?.active ?? fields.active}`
+                    : laneSub(id)
+          }
+          onClose={() => setOrderOpen(false)}
+          onSave={saveOrder}
+        />
       )}
     </div>
   )
 }
 
-type DragHandleProps = {
-  onPointerDown: (e: ReactPointerEvent<HTMLButtonElement>) => void
-  onPointerMove: (e: ReactPointerEvent<HTMLButtonElement>) => void
-  onPointerUp: (e: ReactPointerEvent<HTMLButtonElement>) => void
-  onPointerCancel: (e: ReactPointerEvent<HTMLButtonElement>) => void
-  onKeyDown: (e: ReactKeyboardEvent<HTMLButtonElement>) => void
+function GroupOrderDialog({
+  order,
+  busy,
+  labelOf,
+  subOf,
+  onClose,
+  onSave,
+}: {
+  order: string[]
+  busy: boolean
+  labelOf: (id: string) => string
+  subOf: (id: string) => string
+  onClose: () => void
+  onSave: (order: string[]) => Promise<boolean>
+}) {
+  const [draft, setDraft] = useState(order)
+  const [saving, setSaving] = useState(false)
+  const [drag, setDrag] = useState<{ id: string; over: number } | null>(null)
+  const dragState = useRef<{ id: string; over: number; pointerId: number } | null>(null)
+  const rowRefs = useRef(new Map<string, HTMLDivElement>())
+  const disabled = saving || busy
+  const changed = draft.length !== order.length || draft.some((id, i) => id !== order[i])
+
+  const move = (id: string, delta: number) => {
+    if (disabled) return
+    const from = draft.indexOf(id)
+    const to = from + delta
+    if (from < 0 || to < 0 || to >= draft.length) return
+    const next = draft.slice()
+    next.splice(from, 1)
+    next.splice(to, 0, id)
+    setDraft(next)
+  }
+
+  const onGripDown = (id: string) => (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (disabled || dragState.current || e.button !== 0) return
+    e.preventDefault()
+    e.stopPropagation()
+    e.currentTarget.setPointerCapture(e.pointerId)
+    const over = draft.indexOf(id)
+    dragState.current = { id, over, pointerId: e.pointerId }
+    setDrag({ id, over })
+  }
+
+  const onGripMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    const d = dragState.current
+    if (!d || e.pointerId !== d.pointerId) return
+    let over = draft.length
+    for (let i = 0; i < draft.length; i++) {
+      const el = rowRefs.current.get(draft[i])
+      if (!el) continue
+      const r = el.getBoundingClientRect()
+      if (e.clientY < r.top + r.height / 2) {
+        over = i
+        break
+      }
+    }
+    d.over = over
+    setDrag((prev) => (prev && prev.id === d.id && prev.over === over ? prev : { id: d.id, over }))
+  }
+
+  const finishDrag = (e: ReactPointerEvent<HTMLButtonElement>, commit: boolean) => {
+    const d = dragState.current
+    if (!d || e.pointerId !== d.pointerId) return
+    dragState.current = null
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId)
+    } catch {
+      /* 指针已释放 */
+    }
+    setDrag(null)
+    if (!commit) return
+    const from = draft.indexOf(d.id)
+    if (from < 0) return
+    let to = d.over
+    if (to > from) to -= 1
+    to = Math.max(0, Math.min(draft.length - 1, to))
+    if (to === from) return
+    const next = draft.slice()
+    next.splice(from, 1)
+    next.splice(to, 0, d.id)
+    setDraft(next)
+  }
+
+  const onGripKey = (id: string) => (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
+    e.preventDefault()
+    move(id, e.key === 'ArrowUp' ? -1 : 1)
+  }
+
+  // 插入指示线：落在第 i 行上沿（over === i），或最后一行下沿（over === len）；无变化的落点不显示。
+  const dropEdge = (i: number): 'before' | 'after' | null => {
+    if (!drag) return null
+    const from = draft.indexOf(drag.id)
+    if (drag.over === from || drag.over === from + 1) return null
+    if (drag.over === i) return 'before'
+    if (drag.over === draft.length && i === draft.length - 1) return 'after'
+    return null
+  }
+
+  const save = async () => {
+    if (disabled || !changed) return
+    setSaving(true)
+    try {
+      if (await onSave(draft)) onClose()
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(v) => { if (!v && !disabled) onClose() }}>
+      <DialogContent className="w-[min(520px,calc(100vw-32px))]">
+        <DialogHeader>
+          <DialogTitle>调整分流组顺序</DialogTitle>
+          <DialogDescription>
+            从上到下就是规则匹配优先级，越靠上的分组越先命中。拖动左侧手柄或点击 ↑ ↓ 调整；点击「保存并应用」后才会写入配置并重新加载内核。
+          </DialogDescription>
+        </DialogHeader>
+        <DialogBody className="pb-2">
+          <div className="flex flex-col">
+            {draft.map((id, i) => {
+              const label = labelOf(id)
+              const edge = dropEdge(i)
+              return (
+                <div
+                  key={id}
+                  ref={(el) => {
+                    if (el) rowRefs.current.set(id, el)
+                    else rowRefs.current.delete(id)
+                  }}
+                  className={cn(
+                    'relative flex min-h-[44px] items-center gap-1.5 rounded-lg py-1.5 pl-1 pr-1.5 transition-colors',
+                    drag?.id === id ? 'bg-primary-soft opacity-45' : 'hover:bg-secondary',
+                  )}
+                >
+                  {edge && (
+                    <span aria-hidden="true" className={cn('pointer-events-none absolute left-1 right-1 z-10 h-[2px] rounded-full bg-primary', edge === 'before' ? '-top-px' : '-bottom-px')}>
+                      <span className="absolute -left-px top-1/2 size-1.5 -translate-y-1/2 rounded-full bg-primary" />
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    aria-label={`拖动调整「${label}」的顺序，或按上下方向键移动`}
+                    title="拖动调整顺序（也可聚焦后按 ↑ ↓）"
+                    onClick={(e) => e.stopPropagation()}
+                    onPointerDown={onGripDown(id)}
+                    onPointerMove={onGripMove}
+                    onPointerUp={(e) => finishDrag(e, true)}
+                    onPointerCancel={(e) => finishDrag(e, false)}
+                    onKeyDown={onGripKey(id)}
+                    className="flex h-8 w-5 shrink-0 cursor-grab touch-none items-center justify-center rounded-md text-faint outline-none transition-[background-color,color] hover:bg-secondary hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/50 active:cursor-grabbing disabled:cursor-default disabled:opacity-40"
+                  >
+                    <GripVertical className="size-3.5" />
+                  </button>
+                  <span className="w-4 shrink-0 text-center font-mono text-[10.5px] text-faint">{i + 1}</span>
+                  <Dot tone="idle" />
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="flex items-baseline gap-1.5">
+                      <span className="truncate text-[12.5px] font-medium text-fg-2">{label}</span>
+                      <span className="truncate font-mono text-[10.5px] text-faint">{id}</span>
+                    </span>
+                    <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">{subOf(id)}</span>
+                  </span>
+                  <button
+                    type="button"
+                    disabled={disabled || i === 0}
+                    aria-label={`上移 ${label}`}
+                    title="上移"
+                    onClick={() => move(id, -1)}
+                    className="grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-secondary hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-25"
+                  >
+                    <ChevronUp className="size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={disabled || i === draft.length - 1}
+                    aria-label={`下移 ${label}`}
+                    title="下移"
+                    onClick={() => move(id, 1)}
+                    className="grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-secondary hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-25"
+                  >
+                    <ChevronDown className="size-3.5" />
+                  </button>
+                </div>
+              )
+            })}
+            <div className="mx-1 my-1.5 h-px bg-line-2" />
+            <div className="flex min-h-[44px] items-center gap-1.5 rounded-lg py-1.5 pl-8 pr-1.5">
+              <Dot tone="idle" />
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="flex items-baseline gap-1.5">
+                  <span className="truncate text-[12.5px] font-medium text-fg-2">漏网之鱼</span>
+                  <span className="truncate font-mono text-[10.5px] text-faint">proxy</span>
+                </span>
+                <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">{subOf('proxy')}</span>
+              </span>
+              <Badge plain className="ml-auto">固定在最后</Badge>
+            </div>
+          </div>
+        </DialogBody>
+        <DialogFooter>
+          <span className="mr-auto hidden text-[11px] leading-snug text-muted-foreground sm:inline">保存后写入配置并重载内核</span>
+          <Button variant="secondary" disabled={disabled} onClick={onClose}>取消</Button>
+          <Button variant="default" disabled={disabled || !changed} onClick={() => void save()}>
+            {saving ? '正在应用…' : '保存并应用'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
 }
 
 function GroupRow({
@@ -991,10 +1115,6 @@ function GroupRow({
   tone,
   active,
   onClick,
-  dragHandle,
-  dragging,
-  dropEdge,
-  rowRef,
 }: {
   id: string
   label: string
@@ -1003,14 +1123,9 @@ function GroupRow({
   tone: 'ok' | 'warn' | 'err' | 'idle' | 'acc'
   active: boolean
   onClick: () => void
-  dragHandle?: DragHandleProps
-  dragging?: boolean
-  dropEdge?: 'before' | 'after' | null
-  rowRef?: (el: HTMLDivElement | null) => void
 }) {
   return (
     <div
-      ref={rowRef}
       role="button"
       tabIndex={0}
       aria-current={active ? 'true' : undefined}
@@ -1023,29 +1138,10 @@ function GroupRow({
         }
       }}
       className={cn(
-        'relative flex min-h-[46px] w-full cursor-pointer items-center gap-1.5 rounded-lg py-1.5 pr-2 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50',
-        dragHandle ? 'pl-1' : 'pl-2.5',
+        'relative flex min-h-[46px] w-full cursor-pointer items-center gap-1.5 rounded-lg py-1.5 pl-2.5 pr-2 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50',
         active ? 'bg-primary-soft' : 'hover:bg-secondary',
-        dragging && 'opacity-40',
       )}
     >
-      {dropEdge && (
-        <span aria-hidden="true" className={cn('pointer-events-none absolute left-1 right-1 z-10 h-[2px] rounded-full bg-primary', dropEdge === 'before' ? '-top-px' : '-bottom-px')}>
-          <span className="absolute -left-px top-1/2 size-1.5 -translate-y-1/2 rounded-full bg-primary" />
-        </span>
-      )}
-      {dragHandle && (
-        <button
-          type="button"
-          aria-label={`拖动调整「${label}」的规则写入顺序，或按上下方向键移动`}
-          title="拖动调整规则写入顺序（也可聚焦后按 ↑ ↓）"
-          onClick={(e) => e.stopPropagation()}
-          {...dragHandle}
-          className="flex h-8 w-5 shrink-0 cursor-grab touch-none items-center justify-center rounded-md text-faint opacity-60 transition-[background-color,color,opacity] outline-none hover:bg-secondary hover:text-muted-foreground hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50 active:cursor-grabbing"
-        >
-          <GripVertical className="size-3.5" />
-        </button>
-      )}
       <Dot tone={tone} />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex items-baseline gap-1.5">
