@@ -1,6 +1,6 @@
 //! IPv4 filtering relay. Keep the tunnel leg on UDP for Yamabiko classification.
 use hickory_proto::{
-    op::{Edns, Message, MessageType, ResponseCode},
+    op::{Edns, Message, MessageType, OpCode, ResponseCode},
     rr::{DNSClass, RData, RecordType},
 };
 use serde_json::{Value, json};
@@ -169,7 +169,7 @@ impl Relay {
         !domestic
     }
     fn resolve(&self, q: &Message, tcp: bool) -> Result<Message> {
-        let [question] = q.queries() else {
+        let [question] = q.queries.as_slice() else {
             return Ok(reply(q, ResponseCode::FormErr));
         };
         let mut name = question.name().to_ascii();
@@ -188,20 +188,21 @@ impl Relay {
         if !remote || ty != RecordType::A {
             return Ok(result);
         }
-        if result.truncated() && !tcp {
+        if result.metadata.truncation && !tcp {
             result = self.exchange(q, self.filter, true, 3000)?;
         }
         if !allowed(&result) {
             return Ok(result);
         }
-        let mut ask = Message::new();
-        ask.set_id(q.id())
-            .set_recursion_desired(true)
-            .set_checking_disabled(q.checking_disabled())
-            .add_query(question.clone());
-        if let Some(opt) = q.extensions() {
+        let mut ask = Message::new(q.metadata.id, MessageType::Query, OpCode::Query);
+        ask.metadata.recursion_desired = true;
+        ask.metadata.checking_disabled = q.metadata.checking_disabled;
+        ask.add_query(question.clone());
+        if let Some(opt) = &q.edns {
             let mut clean = Edns::new();
-            clean.set_max_payload(1232).set_dnssec_ok(opt.dnssec_ok());
+            clean
+                .set_max_payload(1232)
+                .set_dnssec_ok(opt.flags().dnssec_ok);
             ask.set_edns(clean);
         }
         let answer = match self.exchange(&ask, self.tunnel, false, 1500) {
@@ -217,8 +218,8 @@ impl Relay {
             }
             other => other?,
         };
-        if answer.truncated()
-            || (answer.response_code() != ResponseCode::NXDomain && !allowed(&answer))
+        if answer.metadata.truncation
+            || (answer.metadata.response_code != ResponseCode::NXDomain && !allowed(&answer))
         {
             return Err("unusable tunnel answer".into());
         }
@@ -226,7 +227,7 @@ impl Relay {
     }
     fn handle(&self, buf: &[u8], ip: Ipv4Addr, tcp: bool) -> Result<Vec<u8>> {
         let q = Message::from_vec(buf)?;
-        if q.message_type() != MessageType::Query {
+        if q.metadata.message_type != MessageType::Query {
             return Err("unexpected response".into());
         }
         let mut a = if self.accepts(ip) {
@@ -235,13 +236,13 @@ impl Relay {
         } else {
             reply(&q, ResponseCode::Refused)
         };
-        if q.extensions().is_none() {
-            *a.extensions_mut() = None
+        if q.edns.is_none() {
+            a.edns = None
         }
         let data = a.to_vec()?;
         if !tcp && data.len() > usize::from(q.max_payload().max(512)) {
-            let mut short = reply(&q, a.response_code());
-            short.set_truncated(true);
+            let mut short = reply(&q, a.metadata.response_code);
+            short.metadata.truncation = true;
             return Ok(short.to_vec()?);
         }
         Ok(data)
@@ -263,13 +264,13 @@ impl Relay {
             send(&mut s, &wire)?;
             let bytes = recv(&mut s)?;
             let mut answer = Message::from_vec(&bytes)?;
-            if answer.id() != id
-                || answer.message_type() != MessageType::Response
-                || answer.queries() != q.queries()
+            if answer.metadata.id != id
+                || answer.metadata.message_type != MessageType::Response
+                || answer.queries != q.queries
             {
                 return Err("mismatched DNS answer".into());
             }
-            answer.set_id(q.id());
+            answer.metadata.id = q.metadata.id;
             return Ok(answer);
         }
         let socket = match self.udp.lock().unwrap_or_else(|e| e.into_inner()).pop() {
@@ -290,13 +291,13 @@ impl Relay {
             let Ok(mut answer) = Message::from_vec(&buf[..size]) else {
                 continue;
             };
-            if answer.id() != id
-                || answer.message_type() != MessageType::Response
-                || answer.queries() != q.queries()
+            if answer.metadata.id != id
+                || answer.metadata.message_type != MessageType::Response
+                || answer.queries != q.queries
             {
                 continue;
             }
-            answer.set_id(q.id());
+            answer.metadata.id = q.metadata.id;
             let mut pool = self.udp.lock().unwrap_or_else(|e| e.into_inner());
             if pool.len() < 16 {
                 pool.push(socket);
@@ -307,12 +308,12 @@ impl Relay {
 }
 
 fn allowed(m: &Message) -> bool {
-    if m.truncated() || m.response_code() != ResponseCode::NoError {
+    if m.metadata.truncation || m.metadata.response_code != ResponseCode::NoError {
         return false;
     }
     let mut found = false;
-    for r in m.answers() {
-        if let Some(RData::A(a)) = r.data() {
+    for r in &m.answers {
+        if let RData::A(a) = &r.data {
             let ip = a.0;
             if ip.is_private()
                 || ip.is_loopback()
@@ -332,14 +333,11 @@ fn allowed(m: &Message) -> bool {
 }
 
 fn reply(q: &Message, code: ResponseCode) -> Message {
-    let mut a = Message::new();
-    a.set_id(q.id())
-        .set_message_type(MessageType::Response)
-        .set_op_code(q.op_code())
-        .set_recursion_desired(q.recursion_desired())
-        .set_recursion_available(true)
-        .set_response_code(code);
-    if let Some(question) = q.query() {
+    let mut a = Message::response(q.metadata.id, q.metadata.op_code);
+    a.metadata.recursion_desired = q.metadata.recursion_desired;
+    a.metadata.recursion_available = true;
+    a.metadata.response_code = code;
+    if let Some(question) = q.queries.first() {
         a.add_query(question.clone());
     }
     a
@@ -454,19 +452,12 @@ mod tests {
         json!({"Listen":"198.18.98.5:1053","AdGuard":"127.0.0.1:53","Tunnel":"198.18.98.6:53","Client":"192.168.0.0/24","Domains":{"keep.example.org":false,"proxy.example.cn":true},"Exact":{"test.keep.example.org":true,"local.example.org":false},"CN":{"cn":true,"baidu.com":true},"CNExact":{"domestic.example.org":true}})
     }
     fn question(ty: RecordType) -> Message {
-        let mut q = Message::new();
-        q.set_id(42)
-            .set_checking_disabled(true)
-            .add_query(Query::query(
-                Name::from_ascii("www.example.org.").unwrap(),
-                ty,
-            ));
-        q
+        question_named("www.example.org.", ty)
     }
     fn answer(q: &Message, ip: &str) -> Message {
         let mut m = reply(q, ResponseCode::NoError);
         m.add_answer(Record::from_rdata(
-            q.query().unwrap().name().clone(),
+            q.queries.first().unwrap().name().clone(),
             60,
             RData::A(A(ip.parse().unwrap())),
         ));
@@ -508,9 +499,9 @@ mod tests {
         ] {
             let q = question(ty);
             let m = r.resolve(&q, false).unwrap();
-            assert!(m.answers().is_empty() && m.recursion_available());
-            assert_eq!(m.id(), 42);
-            assert_eq!(m.response_code(), ResponseCode::NoError);
+            assert!(m.answers.is_empty() && m.metadata.recursion_available);
+            assert_eq!(m.metadata.id, 42);
+            assert_eq!(m.metadata.response_code, ResponseCode::NoError);
         }
     }
     #[test]
@@ -551,7 +542,7 @@ mod tests {
     #[test]
     fn special_addresses() {
         let q = question(RecordType::A);
-        assert!(!allowed(&Message::new()));
+        assert!(!allowed(&Message::query()));
         for ip in [
             "0.0.0.0",
             "127.0.0.1",
@@ -567,7 +558,7 @@ mod tests {
         ] {
             let mut a = answer(&q, ip);
             assert_eq!(allowed(&a), ip == "1.2.3.4");
-            a.set_response_code(ResponseCode::NXDomain);
+            a.metadata.response_code = ResponseCode::NXDomain;
             assert!(!allowed(&a));
         }
     }
@@ -582,13 +573,13 @@ mod tests {
                 for _ in 0..n {
                     let (len, peer) = s.recv_from(&mut buf).unwrap();
                     let q = Message::from_vec(&buf[..len]).unwrap();
-                    assert!(q.checking_disabled() && q.extensions().is_none());
+                    assert!(q.metadata.checking_disabled && q.edns.is_none());
                     let mut a = match mode {
                         "silent" => continue,
                         "refused" => reply(&q, ResponseCode::Refused),
                         "truncated" => {
                             let mut m = reply(&q, ResponseCode::NoError);
-                            m.set_truncated(true);
+                            m.metadata.truncation = true;
                             m
                         }
                         _ => answer(&q, mode),
@@ -630,23 +621,22 @@ mod tests {
                 )
                 .unwrap();
             let a = Message::from_vec(&data).unwrap();
-            assert_eq!(a.id(), 42);
-            assert!(a.extensions().is_none());
+            assert_eq!(a.metadata.id, 42);
+            assert!(a.edns.is_none());
             if want.is_empty() {
-                assert_eq!(a.response_code(), ResponseCode::ServFail);
-                assert!(a.answers().is_empty())
+                assert_eq!(a.metadata.response_code, ResponseCode::ServFail);
+                assert!(a.answers.is_empty())
             } else {
-                assert_eq!(a.answers(), answer(&q, want).answers())
+                assert_eq!(a.answers, answer(&q, want).answers)
             }
             f.join().unwrap();
             g.join().unwrap();
         }
     }
     fn question_named(name: &str, ty: RecordType) -> Message {
-        let mut q = Message::new();
-        q.set_id(42)
-            .set_checking_disabled(true)
-            .add_query(Query::query(Name::from_ascii(name).unwrap(), ty));
+        let mut q = Message::new(42, MessageType::Query, OpCode::Query);
+        q.metadata.checking_disabled = true;
+        q.add_query(Query::query(Name::from_ascii(name).unwrap(), ty));
         q
     }
     #[test]
@@ -658,7 +648,7 @@ mod tests {
             let (len, peer) = s.recv_from(&mut buf).unwrap();
             let q = Message::from_vec(&buf[..len]).unwrap();
             let mut stale = answer(&q, "9.9.9.9");
-            stale.set_id(q.id().wrapping_add(1));
+            stale.metadata.id = q.metadata.id.wrapping_add(1);
             s.send_to(&stale.to_vec().unwrap(), peer).unwrap();
             let ok = answer(&q, "1.2.3.4");
             s.send_to(&ok.to_vec().unwrap(), peer).unwrap();
@@ -675,8 +665,8 @@ mod tests {
             )
             .unwrap();
         let a = Message::from_vec(&data).unwrap();
-        assert_eq!(a.response_code(), ResponseCode::NoError);
-        assert_eq!(a.answers(), answer(&q, "1.2.3.4").answers());
+        assert_eq!(a.metadata.response_code, ResponseCode::NoError);
+        assert_eq!(a.answers, answer(&q, "1.2.3.4").answers);
         server.join().unwrap();
     }
     #[test]
@@ -711,8 +701,8 @@ mod tests {
                 )
                 .unwrap();
             let a = Message::from_vec(&data).unwrap();
-            assert_eq!(a.response_code(), ResponseCode::NoError);
-            assert_eq!(a.answers(), answer(&q, "1.2.3.4").answers());
+            assert_eq!(a.metadata.response_code, ResponseCode::NoError);
+            assert_eq!(a.answers, answer(&q, "1.2.3.4").answers);
         }
         server.join().unwrap();
     }

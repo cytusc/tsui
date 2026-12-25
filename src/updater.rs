@@ -161,7 +161,8 @@ fn extract_exe(zip_path: &Path, core: &Path, asset_name: &str) -> Result<PathBuf
     let index = (0..archive.len())
         .find_map(|index| {
             let entry = archive.by_index(index).ok()?;
-            let name = entry.name().rsplit(['/', '\\']).next().unwrap_or("");
+            let path = entry.name().ok()?;
+            let name = path.rsplit(['/', '\\']).next().unwrap_or("");
             name.eq_ignore_ascii_case("yamabiko.exe").then_some(index)
         })
         .ok_or("上游归档中没有 yamabiko.exe")?;

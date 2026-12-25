@@ -10,4 +10,4 @@ ring = "0.17"
 sha2 = "0.10"
 tar = "0.4"
 toml_edit = "0.25"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }

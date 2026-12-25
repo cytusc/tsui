@@ -130,6 +130,7 @@ fn extract(path: PathBuf, names: &[(&str, &str)], flat: bool, files: &mut Files)
         let i = archive
             .file_names()
             .position(|n| {
+                let Ok(n) = n else { return false };
                 let name = n.replace('\\', "/");
                 if flat {
                     name.rsplit('/').next().unwrap().eq_ignore_ascii_case(key)

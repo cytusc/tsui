@@ -531,7 +531,10 @@ fn extract_windows(archive: &Path, out: &Path) -> Result<(), String> {
         {
             return Err("安装包包含不允许的符号链接".into());
         }
-        let name = entry.name().replace('\\', "/");
+        let name = entry
+            .name()
+            .map_err(|err| format!("安装包文件名无效：{err}"))?
+            .replace('\\', "/");
         let mut parts = name.split('/');
         let Some(_top) = parts.next() else {
             continue;

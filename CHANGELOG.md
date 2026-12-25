@@ -1,5 +1,10 @@
 # 变更记录
 
+## [0.2.4](https://github.com/cytusc/tsui/releases/tag/v0.2.4)
+
+- 更新 Windows 更新器及发布工具的 ZIP 处理库，修复归档处理相关安全漏洞。
+- 更新 DNS 协议库和终端界面依赖，修复已知安全问题。
+
 ## [0.2.3](https://github.com/cytusc/tsui/releases/tag/v0.2.3)
 
 - 发布流程改为从 CHANGELOG.md 当前版本条目生成 GitHub Release 更新说明，保证面板展示的更新说明与发布内容一致。
