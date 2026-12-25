@@ -1,0 +1,49 @@
+# 变更记录
+
+## [0.2.3](https://github.com/cytusc/tsui/releases/tag/v0.2.3)
+
+- 发布流程改为从 CHANGELOG.md 当前版本条目生成 GitHub Release 更新说明，保证面板展示的更新说明与发布内容一致。
+- 提升节点延迟读数中 `ms` 单位的文字对比度。
+
+## [0.2.2](https://github.com/cytusc/tsui/releases/tag/v0.2.2)
+
+- 新增面板在线升级：定时检测 GitHub 稳定版，顶栏更新胶囊与版本弹窗展示下载进度，支持取消下载、断线重连与多标签页互斥；安装包通过签名清单 Ed25519 验签与 SHA-256 校验。
+- Windows / Linux 升级执行器在进程退出后替换程序与 Web 资源并重启验证，失败自动回滚；支持中断恢复与重复恢复幂等，保留用户配置、订阅、节点与内核。Linux 运行中的网关继续使用旧进程，配套组件在下次重启网关后生效。
+- 发布流程新增签名清单 `update.json`、`update.json.sig` 与 Linux 命名校验文件 `tsui-v{version}-linux-arm64.tar.gz.sha256`（保留 `SHA256SUMS` 兼容旧安装说明）。
+- 修复规则页分流组拖动排序：自建组与「国内直连」均可拖动；拖动会把所有目标规则（含自建组的 suffix/keyword/cidr 规则）按分组顺序重写进 `route.rules`，并把含国内直连位置的分组顺序保存在 `yamabiko.labels.json` 侧车元数据中，刷新后保持稳定。
+- 新建分流组支持中文名称：中文展示名保存在 `yamabiko.labels.json`，配置中自动生成稳定的 ASCII lane id；自建分流组支持重命名（仅修改显示名，组内规则、出口与策略不变），兼容规则也可用中文组名作为目标。
+- Windows 托盘版改为启动时一次性通过 UAC 以管理员身份运行：首次授权后 Web 重启、保存设置自动重启、托盘重启与内核更新都由同一提权进程直接管理 yamabiko，不再创建或重启独立提权辅助进程，也不会再次弹出 UAC；已提权时面板不再显示「重新加载需管理员授权」类提示；退出托盘时通过进程组同步清理内核。
+- 修复 Windows 版保存设置后自动重启失败：Linux 专用的 `[gateway]` 局域网网关设置不再在 Windows 面板展示，保存时不再写入 `gateway.enabled`；旧配置或误写入的 `[gateway]` 会在启动内核及保存配置时自动清理。
+- 规则输入新增 Mihomo / Sing-box 兼容层：支持 `DOMAIN`、`DOMAIN-SUFFIX`、`DOMAIN-KEYWORD`、`IP-CIDR`（含 `no-resolve`）、`GEOSITE`、`GEOIP`、`RULE-SET`、多行规则及 Sing-box JSON 规则对象/数组；Geo 规则与规则集保存为 MetaCubeX HTTPS 列表，不再本地展开成逐条域名。
+- AI 分组拆分为「国内AI」`cn-ai` 与「国外AI」`ai`：国内 AI 默认走 `category-ai-cn` 列表，并对 `kimi.ai`、`moonshot.ai`、`qwen.ai`、`qwenlm.ai`、`minimax.io`、`qoder.com` 等国内 AI 国际域名增加显式后缀覆盖；Windows 默认规则同步加入 `category-ai-cn` 列表与覆盖规则。
+- 内置中国区 Google Play 下载 CDN 直连规则 `suffix,xn--ngstr-lra8j.com,direct`，避免下载流量绕行代理出口后访问国内 GGC 节点超时。
+- 补齐审计发现的同类误分流：Google 中国站点与 CDN、DeepSeek、LinkedIn 中国站、Steam/游戏中国 CDN 以及 `pool.ntp.org`、Microsoft UWP、腾讯 IM 国内节点等直连规则；DeepSeek 从 AI 分组中移出并改为直连。
+- Windows 版改为解压即用的独立目录：ZIP 内置 Yamabiko v310.30 内核、`wintun.dll` 与上游/Wintun 许可；双击 `tsubasa-tui.exe`（或不带参数运行）直接进入系统托盘，自动生成缺少的 `yamabiko.toml`（不含占位出口或订阅地址；已有配置缺少顶层 `control` 时自动补上，旧版占位出口配置会自动迁移），配置中已有节点或订阅时启动同目录内核。
+- 内核离线时也可在 Web 面板「订阅」页本地读写 `yamabiko.toml`：支持添加 `tsubasa://` 节点链接、添加/替换/更新订阅并直接启动或重启内核，离线时显示本地配置节点而不是反复报错。
+- 左键单击托盘图标在默认浏览器打开 Web 控制面板，右键菜单提供打开面板、编辑内核配置、TUN 模式开关（需管理员权限时弹出 UAC 申请）、重启内核、检查内核更新、开机启动与退出（一并停止由托盘启动的内核）。重复双击 exe 会打开已在运行的面板。
+- 新增「检查内核更新」：查询 AFK-in-RL/yamabiko 最新 release，确认后下载 Windows x64 归档、停止内核、替换程序目录中的 `yamabiko.exe`、记录 `yamabiko.version`，并在原先在线时自动重启内核。
+- 保留 `tray`、`web` 与 `status` 等原有入口，新增 `tui` 子命令显式进入终端界面；Linux 版行为保持不变。
+- 打包脚本 `archive.py windows` 固定并校验 Yamabiko v310.30 与 Wintun 0.14.1 归档（校验 SHA-256，缓存于 `build/cache`，支持环境变量覆盖来源）。
+
+## [0.2.1](https://github.com/cytusc/tsui/releases/tag/v0.2.1)
+
+- 修复 Yamabiko v310.29 国内直连开关和规则模式的状态读取与保存。
+- 过滤 DNS 采用与内核一致的国内直连配置。
+
+## [0.2.0](https://github.com/cytusc/tsui/releases/tag/v0.2.0)
+
+- 接入 Web 控制面板，支持真实状态读取、节点探测、订阅与配置管理。
+- 适配 Yamabiko v310.29，提供 Linux ARM64 和 Windows x64 发布包。
+- Linux 网关提供本机回环 Web 入口，可通过 SSH 端口转发访问。
+
+## [0.1.0](https://github.com/cytusc/tsui/releases/tag/v0.1.0) — 初始基线
+
+- 提供 Rust 终端客户端、原生订阅、连接与 DNS 决策查看、日志和配置管理。
+- 提供十个分类、自定义分流组、GeoSite / GeoIP 按需导入、国内 IPv4 直连和默认出口。
+- 支持 Linux 网关的单设备或全网段接管、第三方过滤 DNS、健康检查、故障回退和设备地址跟踪。
+- 支持独立出口的手动、自动和故障转移策略。
+- 发布 Linux ARM64 客户端及配套脚本。代理内核、Geo 数据库、网络配置和节点由部署者提供。
+
+### 限制
+
+网关要求 eth0、RFC 1918 的 /24 网段与 systemd。健康检查要求节点主机为实际出口 IPv4。IPv6 不接管，故障时会直连。默认不启用开机启动或自动选点。

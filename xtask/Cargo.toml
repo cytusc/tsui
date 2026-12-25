@@ -1,0 +1,13 @@
+[package]
+name = "xtask"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+flate2 = "1"
+ring = "0.17"
+sha2 = "0.10"
+tar = "0.4"
+toml_edit = "0.25"
+zip = { version = "2", default-features = false, features = ["deflate"] }

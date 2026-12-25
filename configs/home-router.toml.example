@@ -1,0 +1,22 @@
+# Isolated IPv4 gateway example for yamabiko rc.3. Do not run in the host
+# namespace. See tests/n1-gateway.sh for forwarding and DNS prerequisites.
+# Replace the placeholder with a working tsubasa:// link before startup.
+nodes = ["<replace-with-native-node-uri>"]
+control = "127.0.0.1:19349"
+tun = "yamabiko0"
+tun-addr = "10.9.0.2/24"
+tun-mtu = 1380
+dns = []
+
+[fec]
+enabled = true
+
+[route]
+china-direct = true
+
+[names]
+remember = false
+
+[gateway]
+enabled = true
+lan = ["172.29.239.0/30"]

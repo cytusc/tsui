@@ -1,0 +1,11 @@
+google Google google.com googleapis.com gstatic.com googleusercontent.com google.co.jp google.com.hk google.co.uk google.com.tw google.ca google.de google.fr google.com.sg google.com.au googlemail.com gmail.com ggpht.com googledrive.com googlephotos.com android.com recaptcha.net
+youtube YouTube youtube.com youtu.be ytimg.com googlevideo.com youtube-nocookie.com youtubei.googleapis.com youtube.googleapis.com youtubeeducation.com youtubekids.com yt.be
+telegram Telegram telegram.org telegram.me t.me telegram.dog telegram-cdn.org tdesktop.com telegra.ph telesco.pe
+openai OpenAI openai.com chatgpt.com oaistatic.com oaiusercontent.com sora.com chat.com
+netflix Netflix netflix.com netflix.net nflxvideo.net nflximg.net nflximg.com nflxext.com nflxso.net fast.com netflixdnstest0.com
+github GitHub github.com github.io githubassets.com githubusercontent.com github.dev githubapp.com githubcopilot.com ghcr.io githubstatus.com github.blog git.io
+cn-ai 国内AI
+ai 国外AI anthropic.com claude.ai claude.com perplexity.ai mistral.ai poe.com grok.com x.ai huggingface.co
+media 流媒体 disneyplus.com disney-plus.net bamgrid.com hulu.com max.com hbomax.com spotify.com scdn.co twitch.tv ttvnw.net
+social 社交 x.com twitter.com twimg.com instagram.com cdninstagram.com facebook.com fbcdn.net whatsapp.com discord.com discord.gg reddit.com redd.it
+games 游戏 steampowered.com steamcommunity.com steamstatic.com steamcontent.com epicgames.com unrealengine.com playstation.com xbox.com nintendo.com riotgames.com battle.net

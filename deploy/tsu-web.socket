@@ -1,0 +1,9 @@
+[Unit]
+Description=TSUI Web loopback listener
+
+[Socket]
+ListenStream=127.0.0.1:8787
+Service=tsu-web-proxy.service
+
+[Install]
+WantedBy=sockets.target

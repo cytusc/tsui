@@ -1,0 +1,27 @@
+[Unit]
+Description=TSU isolated IPv4 gateway
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=180
+StartLimitBurst=5
+
+[Service]
+Type=simple
+RuntimeDirectory=tsu
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
+UMask=0077
+WorkingDirectory=/etc/tsu
+ExecCondition=/opt/tsu/tsubasa-tui check-endpoints /etc/tsu/yamabiko.toml
+ExecStart=/opt/tsu/gateway run
+ExecStartPost=/bin/bash -c 'for attempt in {1..10}; do if test -e /run/netns/tsu-gw; then exec systemctl --no-block try-restart tsu-web.service; fi; sleep 1; done; exit 1'
+ExecStop=-/usr/sbin/nft flush set ip tsu_gateway healthy
+ExecStopPost=/opt/tsu/gateway cleanup
+ExecStopPost=-/bin/systemctl --no-block try-restart tsu-web.service
+Restart=on-failure
+RestartSec=8
+TimeoutStopSec=15
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target

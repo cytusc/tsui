@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="description" content="TSUI 控制面板：查看出口与分流组状态、连接、日志、分流规则和订阅配置。" />
+    <title>TSUI 控制面板</title>
+    <script>
+      // 首帧前套用主题，避免闪烁；跟随系统是默认值。
+      ;(function () {
+        try {
+          var m = localStorage.getItem('tsu.theme')
+          if (m !== 'light' && m !== 'dark' && m !== 'system') m = 'system'
+          var d = m === 'system' ? matchMedia('(prefers-color-scheme: dark)').matches : m === 'dark'
+          var e = document.documentElement
+          e.dataset.theme = d ? 'dark' : 'light'
+          e.dataset.themeMode = m
+          e.style.colorScheme = d ? 'dark' : 'light'
+        } catch (err) {
+          document.documentElement.dataset.theme = 'dark'
+        }
+        if (/^Win/.test(navigator.platform)) document.documentElement.classList.add('win')
+      })()
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

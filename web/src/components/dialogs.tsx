@@ -1,0 +1,577 @@
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Check, Copy, RefreshCw, Route as RouteIcon, Search, X } from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Segmented } from '@/components/ui/segmented'
+import { Dot } from '@/components/chrome'
+import { api, notify, useStore } from '@/lib/store'
+import { cn } from '@/lib/utils'
+import { STRATEGY_DESC, STRATEGY_LABEL, STRATEGYS, type Strategy } from '@/lib/strategy'
+
+const CITY_REGION: Record<string, string> = {
+  香港: 'HK',
+  东京: 'JP',
+  大阪: 'JP',
+  新加坡: 'SG',
+  台北: 'TW',
+  高雄: 'TW',
+  首尔: 'KR',
+  洛杉矶: 'US',
+  圣何塞: 'US',
+  西雅图: 'US',
+  法兰克福: 'DE',
+  伦敦: 'GB',
+}
+
+function regionOf(name: string) {
+  const city = name.split('·')[1]?.trim() ?? ''
+  return CITY_REGION[city] ?? city
+}
+
+export function rttTone(ms: number | null): 'good' | 'mid' | 'bad' | 'none' {
+  if (ms == null) return 'none'
+  if (ms < 300) return 'good'
+  if (ms < 800) return 'mid'
+  return 'bad'
+}
+
+export function rttClass(ms: number | null) {
+  const tone = rttTone(ms)
+  return tone === 'good' ? 'text-green' : tone === 'mid' ? 'text-amber' : tone === 'bad' ? 'text-destructive' : 'text-faint'
+}
+
+/** 延迟读数：<300ms 绿、<800ms 琥珀、其余红。 */
+export function Rtt({ ms, measured }: { ms: number | null; measured?: boolean }) {
+  if (ms == null) return <span className="font-mono text-xs text-faint">—</span>
+  const tone = rttTone(ms)
+  return (
+    <span
+      className={cn('inline-flex items-center gap-1.5 whitespace-nowrap font-mono text-xs tabular-nums', rttClass(ms))}
+      title={measured ? '3 次节点握手探测取最优（测）' : '内核握手 RTT'}
+    >
+      <Dot tone={tone === 'good' ? 'ok' : tone === 'mid' ? 'warn' : 'err'} />
+      {measured && <span className="text-[10px] text-faint">测</span>}
+      {ms}
+      <span className="text-[10px] opacity-80">ms</span>
+    </span>
+  )
+}
+
+/* ── 出口节点选择 ─────────────────────────────────────────────────────── */
+
+export function NodePicker({
+  open,
+  onOpenChange,
+  lane,
+  laneName,
+  onSwitched,
+}: {
+  open: boolean
+  onOpenChange: (v: boolean) => void
+  lane: string | null
+  laneName: string
+  onSwitched: () => void
+}) {
+  const { nodes, nodesProbing, nodesProbed, probingNode, probeNodes, probeNode, runBusy, busy, fields, status, gatewayTools, online } = useStore()
+  const [query, setQuery] = useState('')
+  const [region, setRegion] = useState('all')
+  const [switching, setSwitching] = useState<string | null>(null)
+  const [savingStrategy, setSavingStrategy] = useState(false)
+
+  useEffect(() => {
+    if (open) {
+      setQuery('')
+      setRegion('all')
+      setSwitching(null)
+      if (!nodesProbed) void probeNodes()
+    }
+  }, [open, nodesProbed, probeNodes])
+
+  const runtimeExits = status?.exits ? new Set(status.exits) : null
+  const current = lane
+    ? (status?.lanes.find((item) => item.name === lane)?.exit ?? fields?.lanes[lane])
+    : (status?.active ?? fields?.active)
+  const strategy = lane ? (api.getStrategy(lane) as Strategy) : 'manual'
+
+  const regions = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const n of nodes) {
+      const r = regionOf(n.name)
+      counts.set(r, (counts.get(r) ?? 0) + 1)
+    }
+    return [...counts.entries()]
+  }, [nodes])
+
+  const sorted = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const filtered = nodes.filter(
+      (n) =>
+        (region === 'all' || regionOf(n.name) === region) &&
+        (!q || `${n.name} ${n.transport}`.toLowerCase().includes(q)),
+    )
+    return [...filtered].sort((a, b) => {
+      if (a.ok !== b.ok) return a.ok ? -1 : 1
+      return (a.rtt_ms ?? 9999) - (b.rtt_ms ?? 9999)
+    })
+  }, [nodes, query, region])
+
+  const changeStrategy = async (next: Strategy) => {
+    if (!lane || next === strategy || savingStrategy) return
+    setSavingStrategy(true)
+    try {
+      const r = await runBusy(() => api.setStrategy(lane, next))
+      if (!r.ok) return notify('操作失败', r.error, 'error')
+      notify(`${laneName} 策略已改为「${STRATEGY_LABEL[next]}」`, STRATEGY_DESC[next], 'success', 3600)
+      onSwitched()
+    } catch (e) {
+      notify('操作失败', e instanceof Error ? e.message : undefined, 'error')
+    } finally {
+      setSavingStrategy(false)
+    }
+  }
+
+  const doSwitch = async (name: string) => {
+    if (busy || switching) return
+    if (lane && strategy !== 'manual') {
+      notify('请先改为手动策略', '自动选择 / 故障转移策略下由选点管理器切换节点', 'warning')
+      return
+    }
+    setSwitching(name)
+    try {
+      const r = await runBusy(() => api.switchExit(lane, name))
+      notify(r.applyError || r.applying ? '出口已保存' : '已切换出口', r.applyError ?? `${laneName} → ${name}`, r.applyError ? 'warning' : 'success')
+      onOpenChange(false)
+      onSwitched()
+    } catch (e) {
+      notify('操作失败', e instanceof Error ? e.message : undefined, 'error')
+    } finally {
+      setSwitching(null)
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => { if (!busy && !switching) onOpenChange(v) }}>
+      <DialogContent className="w-[min(540px,calc(100vw-32px))]">
+        <DialogHeader>
+          <DialogTitle>{lane ? `${laneName} · 选择出口` : '漏网之鱼 · 选择默认出口'}</DialogTitle>
+          <DialogDescription>当前 {current ?? '—'} · 点击节点立即切换；延迟标「测」为最近一次节点探测值。</DialogDescription>
+        </DialogHeader>
+        <DialogBody>
+          {lane && gatewayTools && (
+            <div className="mb-2.5 flex items-center gap-2 rounded-lg bg-secondary px-2.5 py-2">
+              <span className="shrink-0 text-[11.5px] text-muted-foreground">选点策略</span>
+              <Segmented
+                ariaLabel={`${laneName} 选点策略`}
+                value={strategy}
+                options={STRATEGYS.map((s) => ({ value: s, label: STRATEGY_LABEL[s] }))}
+                onChange={(v) => void changeStrategy(v)}
+                size="sm"
+                className="ml-auto"
+              />
+            </div>
+          )}
+          {lane && gatewayTools && (
+            <div className="mb-2.5 flex items-start gap-1.5 px-0.5 text-[11.5px] leading-relaxed text-muted-foreground">
+              <span className="mt-[7px]"><Dot tone={strategy === 'manual' ? 'idle' : 'acc'} /></span>
+              <span><b className="font-medium text-fg-2">{STRATEGY_LABEL[strategy]}</b> · {STRATEGY_DESC[strategy]}</span>
+            </div>
+          )}
+
+          <div className="mb-2 flex items-center gap-1.5">
+            <div className="relative min-w-0 flex-1">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="搜索节点、城市或传输方式…"
+                className="pl-8 pr-8"
+                autoFocus
+              />
+              {query && (
+                <button
+                  type="button"
+                  aria-label="清除搜索"
+                  onClick={() => setQuery('')}
+                  className="absolute right-1 top-1/2 grid size-6 -translate-y-1/2 place-items-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground"
+                >
+                  <X className="size-3.5" />
+                </button>
+              )}
+            </div>
+            <Button variant="secondary" disabled={nodesProbing || probingNode !== null} onClick={() => void probeNodes()}>
+              {nodesProbing ? '测速中…' : '全部测速'}
+            </Button>
+          </div>
+
+          {regions.length > 0 && (
+            <div className="mb-2 flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setRegion('all')}
+                className={cn('inline-flex h-[22px] items-center gap-1 rounded-md px-2 text-[11.5px] transition-colors', region === 'all' ? 'bg-primary-soft font-medium text-primary' : 'bg-secondary text-muted-foreground hover:text-foreground')}
+              >
+                全部 <span className="font-mono text-[10.5px] opacity-60">{nodes.length}</span>
+              </button>
+              {regions.map(([r, n]) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => setRegion(r)}
+                  className={cn('inline-flex h-[22px] items-center gap-1 rounded-md px-2 text-[11.5px] transition-colors', region === r ? 'bg-primary-soft font-medium text-primary' : 'bg-secondary text-muted-foreground hover:text-foreground')}
+                >
+                  {r} <span className="font-mono text-[10.5px] opacity-60">{n}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="-mx-1 max-h-[min(42vh,320px)] overflow-y-auto px-0.5">
+            {nodesProbing && nodes.length === 0 && <p className="py-8 text-center text-xs text-muted-foreground">正在探测全部节点…</p>}
+            {!nodesProbing && sorted.length === 0 && <p className="py-8 text-center text-xs text-muted-foreground">没有匹配的节点</p>}
+            {sorted.map((n) => {
+              const isCurrent = current === n.name
+              const isLoaded = runtimeExits === null || runtimeExits.has(n.name)
+              const isSwitching = switching === n.name
+              const usable = nodesProbed && n.ok && isLoaded
+              const testing = probingNode?.name === n.name ? probingNode : null
+              const testDisabled = !online || nodesProbing || probingNode !== null
+              const disabled = !usable || busy || isCurrent || (lane !== null && strategy !== 'manual')
+              return (
+                <div key={n.name} className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => void doSwitch(n.name)}
+                    className={cn(
+                      'flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1 text-left text-[12.5px] transition-colors',
+                      usable && !disabled ? 'hover:bg-secondary' : '',
+                      isCurrent ? 'bg-primary-soft' : '',
+                      usable ? 'text-foreground' : 'text-muted-foreground/70',
+                      disabled ? 'cursor-default' : '',
+                    )}
+                  >
+                    <Dot tone={!nodesProbed ? 'idle' : n.ok ? (isLoaded ? 'ok' : 'warn') : 'err'} />
+                    <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap font-medium">{n.name}</span>
+                    <Badge plain className="hidden sm:inline-flex">{n.transport}</Badge>
+                    {testing ? (
+                      <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-muted-foreground">
+                        <RefreshCw className="size-3 animate-spin" /> 测速中 {testing.round}/{testing.total}…
+                      </span>
+                    ) : isCurrent ? (
+                      <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-primary">
+                        <Check className="size-3.5" /> 使用中
+                      </span>
+                    ) : isSwitching ? (
+                      <span className="shrink-0 text-[11.5px] text-muted-foreground">切换中…</span>
+                    ) : !isLoaded ? (
+                      <span className="shrink-0 text-[11.5px] text-amber">重启后可用</span>
+                    ) : !nodesProbed ? (
+                      <span className="shrink-0 text-[11.5px] text-faint">未探测</span>
+                    ) : n.ok ? (
+                      <span className={cn('shrink-0 font-mono text-[11.5px] tabular-nums', rttClass(n.rtt_ms))}>{n.rtt_ms ?? '—'} ms</span>
+                    ) : (
+                      <span className="shrink-0 text-[11.5px] text-destructive/80">未测通</span>
+                    )}
+                  </button>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    disabled={testDisabled}
+                    onClick={() => void probeNode(n.name)}
+                    title={testing ? `正在测试（第 ${testing.round}/${testing.total} 轮）` : '单独测试此节点（连续握手 3 次取最优）'}
+                    aria-label={`测试节点 ${n.name}`}
+                  >
+                    <RefreshCw className={cn('size-3.5', testing && 'animate-spin')} />
+                  </Button>
+                </div>
+              )
+            })}
+          </div>
+        </DialogBody>
+        <DialogFooter>
+          <span className="mr-auto hidden max-w-[300px] text-[11px] leading-snug text-muted-foreground sm:inline">
+            {lane && strategy !== 'manual'
+              ? '当前策略为自动选择/故障转移，改为「手动选择」后才能固定节点'
+              : '不可用节点沉底 · 切换已运行的分流组即时生效'}
+          </span>
+          <Button variant="secondary" onClick={() => onOpenChange(false)}>关闭</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/* ── 分流预览 ─────────────────────────────────────────────────────────── */
+
+export interface PreviewResult {
+  address: string
+  rule: string
+  target: string
+  configured?: string
+  running?: string
+  dns?: string
+  caveat?: string
+  locate?: { group?: string; rule?: string }
+}
+
+export function PreviewDialog({
+  open,
+  onOpenChange,
+  initial,
+  onLocate,
+}: {
+  open: boolean
+  onOpenChange: (v: boolean) => void
+  initial: string
+  onLocate: (target?: { group?: string; rule?: string }) => void
+}) {
+  const [addr, setAddr] = useState(initial)
+  const [result, setResult] = useState<PreviewResult | null>(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    if (open) {
+      setAddr(initial)
+      setResult(null)
+      setError('')
+    }
+  }, [open, initial])
+
+  const run = async () => {
+    const name = addr.trim()
+    if (!name) return
+    setError('')
+    setBusy(true)
+    try {
+      const p = await api.preview(name)
+      const target = p.target.trim()
+      setResult({
+        address: p.address,
+        rule: p.rule,
+        target: p.group,
+        configured: p.configured ?? undefined,
+        running: p.running ?? undefined,
+        dns: p.dns ?? undefined,
+        caveat: p.caveat ?? undefined,
+        locate: target ? { group: target, rule: p.rule } : undefined,
+      })
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '预览失败')
+      setResult(null)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="w-[min(480px,calc(100vw-32px))]">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-1.5">
+            <RouteIcon className="size-4 text-primary" /> 分流预览
+          </DialogTitle>
+          <DialogDescription>按已保存配置匹配规则，单独列出内核报告的运行中节点，不改动任何状态。</DialogDescription>
+        </DialogHeader>
+        <DialogBody>
+          <form
+            className="flex items-center gap-1.5"
+            onSubmit={(e) => {
+              e.preventDefault()
+              void run()
+            }}
+          >
+            <div className="relative min-w-0 flex-1">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={addr}
+                onChange={(e) => setAddr(e.target.value)}
+                placeholder="域名或 IPv4，如 www.example.org"
+                className="pl-8 pr-8 font-mono text-xs"
+              />
+              {addr && (
+                <button
+                  type="button"
+                  aria-label="清除"
+                  onClick={() => setAddr('')}
+                  className="absolute right-1 top-1/2 grid size-6 -translate-y-1/2 place-items-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground"
+                >
+                  <X className="size-3.5" />
+                </button>
+              )}
+            </div>
+            <Button type="submit" variant="default" disabled={busy}>
+              {busy ? '预览中…' : '预览'}
+            </Button>
+          </form>
+          {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
+          {result && (
+            <div className="mt-3 rounded-[10px] border border-line-2 bg-card-2 p-3 text-xs">
+              {(
+                [
+                  ['地址', result.address],
+                  ['命中规则', result.rule],
+                  ['分流目标', result.target],
+                  ['已保存节点', result.configured],
+                  ['运行中节点', result.running],
+                  ['网关 DNS', result.dns],
+                ] as const
+              )
+                .filter(([, v]) => v)
+                .map(([k, v]) => (
+                  <div key={k} className="flex items-baseline gap-3 py-0.5">
+                    <span className="w-[68px] shrink-0 text-[11.5px] text-muted-foreground">{k}</span>
+                    <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-fg-2">{v}</span>
+                  </div>
+                ))}
+              {result.caveat && <p className="pt-1.5 text-[11.5px] leading-snug text-amber">{result.caveat}</p>}
+            </div>
+          )}
+        </DialogBody>
+        <DialogFooter>
+          <Button variant="secondary" onClick={() => onOpenChange(false)}>关闭</Button>
+          {result?.locate && (
+            <Button
+              variant="default"
+              onClick={() => {
+                onLocate(result.locate)
+                onOpenChange(false)
+              }}
+            >
+              <Check className="size-3.5" /> 定位到规则
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/* ── 待确认改动 ───────────────────────────────────────────────────────── */
+
+export function PendingDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {
+  const { pendingChanges, gatewayTools, localConfig, busy, runBusy, restarting, restartNeedsAdmin } = useStore()
+  const restart = async () => {
+    try {
+      await runBusy(api.restartKernel)
+      onOpenChange(false)
+    } catch (error) {
+      notify('重新加载失败', error instanceof Error ? error.message : undefined, 'error')
+    }
+  }
+  const restartCommand = gatewayTools ? 'tsu restart' : '重启 Yamabiko 进程'
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>有改动等待重启</DialogTitle>
+          <DialogDescription>
+            {restarting ? '正在重新加载已保存的配置。' : '以下配置已保存，等待内核应用。'}
+            {restartNeedsAdmin && ' 重新加载 TUN 需要 Windows 管理员授权。'}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogBody>
+          <div className="flex flex-wrap gap-1.5">
+            {pendingChanges.map((c) => (
+              <span key={c} className="inline-flex h-6 items-center gap-1.5 rounded-md bg-amber-soft px-2 text-[11.5px] font-medium text-amber">
+                <Dot tone="warn" />
+                {c}
+              </span>
+            ))}
+          </div>
+          {!localConfig && (
+            <div className="mt-3 flex items-center justify-between gap-2 rounded-lg bg-secondary py-1.5 pl-3 pr-1.5">
+              <code className="font-mono text-[12.5px] text-green">{restartCommand}</code>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(restartCommand).then(
+                    () => notify('已复制', restartCommand, 'success', 1600),
+                    () => notify('复制失败', restartCommand, 'warning'),
+                  )
+                }}
+              >
+                <Copy className="size-3" /> 复制
+              </Button>
+            </div>
+          )}
+        </DialogBody>
+        <DialogFooter>
+          <Button variant="secondary" onClick={() => onOpenChange(false)}>稍后处理</Button>
+          {localConfig && (
+            <Button variant="default" disabled={busy || restarting} onClick={() => void restart()}>
+              {restarting ? '正在重新加载…' : '重新加载'}
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/* ── 通用确认框（替代旧版滑动确认；危险操作用红色确认按钮） ─────────────── */
+
+export function ConfirmDialog({
+  open,
+  onOpenChange,
+  title,
+  description,
+  children,
+  confirmLabel = '确认',
+  danger = false,
+  onConfirm,
+}: {
+  open: boolean
+  onOpenChange: (v: boolean) => void
+  title: string
+  description?: ReactNode
+  children?: ReactNode
+  confirmLabel?: string
+  danger?: boolean
+  onConfirm: () => Promise<void | boolean> | void | boolean
+}) {
+  const [pending, setPending] = useState(false)
+  useEffect(() => {
+    if (!open) setPending(false)
+  }, [open])
+  const run = async () => {
+    if (pending) return
+    setPending(true)
+    try {
+      const ok = await onConfirm()
+      if (ok !== false) onOpenChange(false)
+    } catch {
+      /* 失败时保持弹窗打开，由调用方提示错误 */
+    } finally {
+      setPending(false)
+    }
+  }
+  return (
+    <Dialog open={open} onOpenChange={(v) => { if (!pending) onOpenChange(v) }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+          {description && <DialogDescription>{description}</DialogDescription>}
+        </DialogHeader>
+        {children && <DialogBody>{children}</DialogBody>}
+        <DialogFooter>
+          <Button variant="secondary" disabled={pending} onClick={() => onOpenChange(false)}>取消</Button>
+          <Button variant={danger ? 'destructive' : 'default'} disabled={pending} onClick={() => void run()}>
+            {pending ? '处理中…' : confirmLabel}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}

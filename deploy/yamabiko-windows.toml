@@ -1,0 +1,70 @@
+# TSUI 首次启动生成的基础 yamabiko 配置（不含节点与订阅）。
+# 请通过 Web 控制面板「订阅」页添加 tsubasa:// 节点或订阅地址；
+# 保存后点击「重启内核」或从托盘右键菜单重启生效。
+# 也可参考 yamabiko.example.toml 手动填写后重启内核。
+
+control = "127.0.0.1:9301"
+tun-addr = "10.9.0.10/24"
+tun = "yamabiko0"
+mtu = 1452
+tun-mtu = 1380
+
+[route]
+domestic = "cn"
+ipv6 = "block"
+rules = [
+  "suffix,xn--ngstr-lra8j.com,direct",
+  "domain,redirector.xn--ngstr-lra8j.com,direct",
+  "suffix,google.cn,direct",
+  "suffix,googleapis.cn,direct",
+  "suffix,gstatic.cn,direct",
+  "suffix,ggpht.cn,direct",
+  "suffix,googlecnapps.cn,direct",
+  "suffix,gstaticcnapps.cn,direct",
+  "suffix,gkecnapps.cn,direct",
+  "suffix,doubleclick.cn,direct",
+  "suffix,g.cn,direct",
+  "suffix,gvt1-cn.com,direct",
+  "suffix,gvt2-cn.com,direct",
+  "domain,googleapis-cn.com,direct",
+  "suffix,googleapis-cn.com,direct",
+  "domain,avail.googleflights.net,direct",
+  "suffix,avail.googleflights.net,direct",
+  "suffix,265.com,direct",
+  "suffix,bluearchive-cn.com,direct",
+  "suffix,yostar.net,direct",
+  "suffix,yostar.cn,direct",
+  "suffix,csgo.com.cn,direct",
+  "suffix,dota2.com.cn,direct",
+  "suffix,dl.steam.clngaa.com,direct",
+  "suffix,st.dl.bscstorage.net,direct",
+  "suffix,st.dl.eccdnx.com,direct",
+  "suffix,gstore.val.manlaxy.com,direct",
+  "suffix,client-update.queniuqe.com,direct",
+  "domain,lv.queniujq.cn,direct",
+  "domain,xz.pphimalayanrt.com,direct",
+  "suffix,linkedin.cn,direct",
+  "suffix,pool.ntp.org,direct",
+  "suffix,microsoftuwp.com,direct",
+  "suffix,shortconn.im.qcloud.com,direct",
+  "suffix,universalbeijingresort.com,direct",
+  "suffix,galaxyappstore.com,direct",
+  "suffix,ru.ccb.com,direct",
+]
+
+[fec]
+enabled = true
+
+[obfs]
+enabled = true
+prefix = "tls"
+
+[streams]
+tcp = true
+
+[names]
+enabled = true
+auto = true
+
+[apps]
+enabled = false

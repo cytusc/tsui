@@ -1,0 +1,13 @@
+[Unit]
+Description=Local Yamabiko feed from Sub-Store
+After=tsu-gateway.service
+PartOf=tsu-gateway.service
+
+[Service]
+ExecStartPre=/bin/bash -c 'for attempt in {1..10}; do test -e /run/netns/tsu-gw && exit 0; sleep 1; done; exit 1'
+ExecStart=/usr/sbin/ip netns exec tsu-gw /opt/tsu/tsubasa-tui host feed
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=tsu-gateway.service

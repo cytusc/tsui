@@ -1,0 +1,7 @@
+[Unit]
+Description=Forward the host loopback listener to TSUI Web
+Requires=tsu-web.service
+After=tsu-web.service
+
+[Service]
+ExecStart=/lib/systemd/systemd-socket-proxyd /run/tsu-web/panel.sock

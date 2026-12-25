@@ -1,0 +1,25 @@
+[extend]
+useDefault = true
+
+[[rules]]
+id = "tsubasa-node"
+description = "Tsubasa node credentials"
+regex = '''(?i)tsubasa://[^\s"'<>`@]+@[^\s"'<>`/]+'''
+
+[[rules.allowlists]]
+condition = "AND"
+paths = ['''^src/(offline|tests)\.rs$''']
+regexes = ['''@(?:[\w.-]+\.example|example\.org|host)(?::(?:443|8443)\b|#NoPort$)''']
+
+[[rules.allowlists]]
+regexes = ['''^tsubasa://密码@服务器:端口''']
+
+[[rules]]
+id = "subscription-url"
+description = "Subscription URL with a token or private path"
+regex = '''(?i)https?://[^\s"'<>`]+(?:[?&](?:token|access_token|key|auth|api_key)=|/(?:sub|subscribe|subscription)/)[a-z0-9_~%+./=-]{6,}'''
+
+[[rules.allowlists]]
+condition = "AND"
+paths = ['''^src/tests\.rs$''']
+regexes = ['''^https://example\.com/\?token=SECRET$''']

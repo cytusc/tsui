@@ -1,0 +1,147 @@
+name: CI
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  secrets-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan Git history for secrets
+        working-directory: ${{ runner.temp }}
+        run: |
+          archive=gitleaks_8.30.1_linux_x64.tar.gz
+          base=https://github.com/gitleaks/gitleaks/releases/download
+          curl -fsSLO "$base/v8.30.1/$archive"
+          sha=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          echo "$sha  $archive" | sha256sum -c -
+          tar -xzf "$archive" gitleaks
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/gitleaks" git --config .gitleaks.toml \
+            --redact=100 --log-opts="--all --diff-merges=first-parent" .
+
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Set up Rust
+        run: |
+          rustup default stable
+          rustup component add rustfmt clippy rust-docs
+          rustup target add aarch64-unknown-linux-musl
+      - name: Install ARM64 cross compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+      - name: Verify
+        run: bash scripts/check.sh
+      - name: Build Linux ARM64
+        run: bash scripts/package.sh
+      - name: Verify archive digest
+        run: cd dist && sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tsui-linux-arm64
+          path: |
+            dist/*-linux-arm64.tar.gz
+            dist/*-linux-arm64.tar.gz.sha256
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Set up Rust
+        run: |
+          rustup default stable
+          rustup component add clippy rust-docs
+      - name: Test Windows
+        run: cargo test --locked
+      - name: Run Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Build Windows x64
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc
+      - name: Check Windows CLI
+        run: .\target\x86_64-pc-windows-msvc\release\tsubasa-tui.exe --help
+      - name: Build and test Web panel
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+          python tests/web_check.py `
+            target/x86_64-pc-windows-msvc/release/tsubasa-tui.exe
+      - name: Package Windows x64
+        run: cargo run --locked --manifest-path xtask/Cargo.toml -- windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tsui-windows-x64
+          path: |
+            dist/*-windows-x64.zip
+            dist/*-windows-x64.zip.sha256
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check, windows, secrets-scan]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup default stable
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tsui-*
+          path: dist
+          merge-multiple: true
+      - name: Sign update manifest
+        env:
+          TSUI_UPDATE_SIGNING_KEY: ${{ secrets.TSUI_UPDATE_SIGNING_KEY }}
+          TSUI_UPDATE_MIN_VERSION: ${{ vars.TSUI_UPDATE_MIN_VERSION }}
+          TSUI_UPDATE_VIA: ${{ vars.TSUI_UPDATE_VIA }}
+        run: cargo run --locked --manifest-path xtask/Cargo.toml -- manifest
+      - name: Prepare release notes
+        run: >-
+          cargo run --locked --manifest-path xtask/Cargo.toml -- notes
+          > "$RUNNER_TEMP/release-notes.md"
+      - name: Publish verified packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" --verify-tag
+          --notes-file "$RUNNER_TEMP/release-notes.md" dist/*

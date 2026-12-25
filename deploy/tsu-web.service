@@ -1,0 +1,17 @@
+[Unit]
+Description=TSUI Web panel
+After=tsu-gateway.service
+
+[Service]
+Type=simple
+WorkingDirectory=/etc/tsu
+RuntimeDirectory=tsu-web
+RuntimeDirectoryMode=0700
+UMask=0077
+Environment=TSU_WEB_SOCKET=/run/tsu-web/panel.sock TSU_GATEWAY_CONFIG=/etc/tsu/yamabiko.toml
+ExecStart=/usr/local/bin/tsu web
+# 在线升级切换前中断时，在面板启动前按恢复记录回滚；正常升级时记录为 verifying，直接跳过。
+ExecStartPre=-/opt/tsu/tsubasa-tui update-recover /var/lib/tsu/update/record.json
+ExecStartPost=/bin/bash -c 'for attempt in {1..10}; do curl --unix-socket /run/tsu-web/panel.sock -fsS --max-time 1 http://127.0.0.1:8787/ >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1'
+Restart=on-failure
+RestartSec=2s

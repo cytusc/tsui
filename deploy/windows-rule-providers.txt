@@ -1,0 +1,25 @@
+# Group, list name, Yamabiko cache key. Highest priority first.
+# https://github.com/MetaCubeX/meta-rules-dat/tree/meta/geo/geosite
+cn-ai,category-ai-cn,category-ai-cn.list-38319706
+ai,category-ai-!cn,category-ai-!cn.list-f3df99f6
+ai,openai,openai.list-0f972bb1
+ai,anthropic,anthropic.list-5eeb878c
+ai,google-deepmind,google-deepmind.list-570b1d90
+ai,github-copilot,github-copilot.list-80fe1066
+block,category-ads,category-ads.list-dd69b635
+youtube,youtube,youtube.list-1e29d13d
+google,google,google.list-0dae2c65
+telegram,telegram,telegram.list-520e22fb
+github,github,github.list-d7e651d3
+netflix,netflix,netflix.list-a24bac42
+media,disney,disney.list-85186c7b
+media,hulu,hulu.list-54b6978b
+media,hbo,hbo.list-0fe81b82
+media,spotify,spotify.list-2ff99a66
+media,twitch,twitch.list-eba44dcd
+media,primevideo,primevideo.list-72739557
+media,apple-tvplus,apple-tvplus.list-fe6d3b43
+social,category-social-media-!cn,category-social-media-!cn.list-f62579ea
+games,category-games-!cn,category-games-!cn.list-85c7f4a5
+non-cn,tld-!cn,tld-!cn.list-0fe734da
+non-cn,wikimedia,wikimedia.list-5818e0f7
