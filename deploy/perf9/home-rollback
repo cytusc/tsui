@@ -1,0 +1,9 @@
+#!/bin/bash
+set -euo pipefail
+cd /opt/tsu-perf9
+test -s original.toml
+install -m 600 original.toml /etc/tsu/.before-perf9.tmp
+mv /etc/tsu/.before-perf9.tmp /etc/tsu/yamabiko.toml
+rm -f /etc/systemd/system/tsu-gateway.service.d/90-perf9.conf
+systemctl daemon-reload
+systemctl restart tsu-gateway

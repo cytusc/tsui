@@ -1,0 +1,25 @@
+#!/bin/bash
+# Run in the private staging directory after testing the candidate via SOCKS.
+set -euo pipefail
+umask 077
+dir=/opt/tsu-perf9
+conf=/etc/tsu/yamabiko.toml
+drop=/etc/systemd/system/tsu-gateway.service.d
+test ! -e "$dir"
+test ! -e "$drop/90-perf9.conf"
+test -s candidate.toml
+sha256sum -c before.sha
+test "$(grep -c '^ip netns exec .* /opt/tsu/yamabiko -config ' /opt/tsu/gateway)" -eq 1
+install -d -m 700 "$dir"
+install -m 700 yamabiko-arm64 home-rollback "$dir/"
+install -m 600 "$conf" "$dir/original.toml"
+sed 's| /opt/tsu/yamabiko -config | /opt/tsu-perf9/yamabiko-arm64 -config |' /opt/tsu/gateway > "$dir/gateway"
+chmod 700 "$dir/gateway"
+bash -n "$dir/gateway"
+systemd-run --quiet --on-active=5min --unit=tsu-perf9-rollback "$dir/home-rollback"
+mkdir -p "$drop"
+install -m 644 90-perf9.conf "$drop/"
+install -m 600 candidate.toml /etc/tsu/.perf9.tmp
+mv /etc/tsu/.perf9.tmp "$conf"
+systemctl daemon-reload
+systemctl restart tsu-gateway

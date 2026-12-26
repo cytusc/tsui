@@ -1,0 +1,18 @@
+[Unit]
+Description=Isolated TSU perf.9 home trial
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+RuntimeDirectory=tsu-perf9
+EnvironmentFile=/opt/tsu-perf9/server.env
+Environment=GOMEMLIMIT=384MiB
+MemoryMax=896M
+ExecStart=/opt/tsu-perf9/server start
+ExecStopPost=/opt/tsu-perf9/server stop
+Restart=on-failure
+RestartSec=8
+TimeoutStopSec=12
+
+[Install]
+WantedBy=multi-user.target
