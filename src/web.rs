@@ -181,7 +181,7 @@ fn respond(
         }
         let result = if read {
             get(route, request.url(), agent, base, local)
-        } else if route.starts_with("update/") {
+        } else if route.starts_with("update/") || route.starts_with("kernel/") {
             let mut body = Vec::new();
             let parsed = request
                 .as_reader()
@@ -199,6 +199,28 @@ fn respond(
                 );
                 return;
             };
+            #[cfg(any(windows, target_os = "linux"))]
+            let (code, value) = if route.starts_with("kernel/") {
+                let source = body["channel"].as_str().unwrap_or_default();
+                let result = match route {
+                    "kernel/check" => {
+                        crate::kernel::check(source).map(|version| json!({"version":version}))
+                    }
+                    "kernel/install" if local.is_some() => crate::kernel::install(
+                        source,
+                        body["version"].as_str().unwrap_or_default(),
+                        base,
+                    ),
+                    _ => Err("仅受管客户端可切换内核".into()),
+                };
+                match result {
+                    Ok(v) => (200, v),
+                    Err(e) => (409, json!({"error":e})),
+                }
+            } else {
+                post_update(route, &body)
+            };
+            #[cfg(not(any(windows, target_os = "linux")))]
             let (code, value) = post_update(route, &body);
             send(
                 request,
@@ -598,6 +620,10 @@ fn get(
     base: &str,
     local: Option<&Path>,
 ) -> ResultJson {
+    #[cfg(any(windows, target_os = "linux"))]
+    if route == "kernel" {
+        return crate::kernel::snapshot(base, local.is_some());
+    }
     if route == "update" {
         return Ok(crate::update::snapshot());
     }

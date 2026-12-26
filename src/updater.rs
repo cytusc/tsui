@@ -106,6 +106,9 @@ fn parse_version(text: &str) -> Option<Vec<u64>> {
 
 /// 上游版本是否比当前版本更新；当前版本未知时允许更新。
 pub fn is_newer(latest: &str, current: &str) -> bool {
+    if current.contains("-perf.") || latest.contains("-perf.") {
+        return crate::kernel::newer(latest, current);
+    }
     match (parse_version(latest), parse_version(current)) {
         (Some(latest), Some(current)) => {
             for index in 0..latest.len().max(current.len()) {

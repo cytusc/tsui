@@ -1468,6 +1468,10 @@ fn preflight(layout: &Layout, plan: &InstallPlan) -> Result<Preflight, (u16, Str
 
 /// 接受用户确认后的安装请求：重查发布、校验目标、预检并转入后台任务。
 pub fn start_install(version: &str) -> Result<(u16, Value), (u16, String)> {
+    #[cfg(any(windows, target_os = "linux"))]
+    if crate::kernel::busy() {
+        return Err((409, "请等待内核切换完成".into()));
+    }
     let version = version.trim().trim_start_matches('v');
     if parse_version(version).is_none() {
         return Err((400, "无效的目标版本".into()));

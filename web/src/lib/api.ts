@@ -5,7 +5,7 @@ export { GROUPS, groupLabel, isBuiltinDomain, validDomain } from './model'
 
 class RequestRejected extends Error {}
 
-async function request<T>(path: string, body?: object, signal?: AbortSignal): Promise<T> {
+export async function request<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api/${path}`, body === undefined ? { signal } : {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-TSUI': 'panel' },
@@ -146,7 +146,7 @@ export async function waitForApply(from: string, signal: AbortSignal) {
   return {}
 }
 
-async function apply<T extends ApplyResponse>(path: string, body: object) {
+async function apply<T extends ApplyResponse>(path: string, body: Record<string, unknown>) {
   const result = await request<T>(path, body)
   return { ...result, ...announceApply(path, result) }
 }
@@ -173,7 +173,7 @@ export async function restartKernel() {
 export interface FieldChange { field: string; value: string | boolean }
 
 function matchesFields(fields: Fields, edits: FieldChange[]) {
-  const actual = fields as unknown as Record<string, unknown>
+  const actual: Record<string, unknown> = { ...fields }
   return edits.every(({ field, value }) => {
     const item = actual[field]
     if (Array.isArray(item) && typeof value === 'string') {
@@ -222,7 +222,7 @@ async function reconcileSave(path: string, body: unknown, previous: string | und
   return { ok: false, error: '保存结果未确认，请检查已保存配置后再试' }
 }
 
-const save = async (path: string, body: object): Promise<SaveResult> => {
+const save = async (path: string, body: Record<string, unknown>): Promise<SaveResult> => {
   const previous = lastRuntime
   try {
     const result = await apply<ApplyResponse & { ok?: boolean; note?: string; id?: string }>(path, body)

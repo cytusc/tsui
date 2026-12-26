@@ -35,6 +35,10 @@ fn default_web_root() -> Result<std::path::PathBuf, String> {
 }
 
 pub fn run() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if env::args().nth(1).as_deref() == Some("kernel-switch") {
+        return crate::kernel::executor();
+    }
     let mut args = env::args().skip(1);
     #[cfg(windows)]
     if env::args().nth(1).as_deref() == Some("--elevated-kernel") {

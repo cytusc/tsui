@@ -1,0 +1,37 @@
+# 内核与发行渠道
+
+TSUI 的 main 是稳定线，dev 集成双渠道管理。客户端源码来自 cytusc/yamabiko，传输库和服务端来自 cytusc/tsubasa。保留两个 Fork 的 origin 指向上游，向 personal 推送。稳定版以通过验收的标签为准。
+
+| v310.34-perf.9 基线 | 提交 |
+| --- | --- |
+| Yamabiko | 83e961de3513010d0f48c75ac30cb0859c9796f0 |
+| Tsubasa | 9ea7dadce88eadc5d618788c4ec3e76ba0f0e18c |
+
+Yamabiko 的 transport.lock 固定传输库完整提交。同步上游后检查 go.mod 与工作区替换版本，重新构建和测试两个端。仅在交叉互联、吞吐和长尾回归验收通过后发布新标签。上游许可与 NOTICE 随产物保留。
+
+## 安装与更新
+
+在设置页的内核管理中查看当前渠道。只有 Windows 托盘管理的内核和 Linux 受管网关允许切换。外部 Web 面板只读。托盘菜单只查询运行中内核所属的渠道。Windows 本地沿用 yamabiko.exe，Linux 沿用 /opt/tsu/yamabiko，不改节点与专用分流。新安装 Linux 网关仍需通过 YAMABIKO 提供客户端。
+
+官方来源为 AFK-in-RL/yamabiko，自编译来源为 cytusc/yamabiko。只选 GitHub 最新正式 Release，匹配当前操作系统、架构和发行版本。必须有 GitHub 提供的 SHA256，预发布、草稿和跨渠道标签均不参与自动选择。此校验不替代独立的发行者签名。首次发布自编译正式包前，不能通过在线渠道切回自编译版，请保留可信安装包。
+
+切换使用同目录 .next 与 .previous 暂存。版本和活跃路径检查失败会尝试恢复原文件，成功后清除旧文件。Linux 由独立 systemd 定时任务执行，Web 会随网关重启。可通过 journalctl -u tsu-kernel-switch 诊断。遇到断电或主机重启导致的遗留文件时，先核实运行进程、文件摘要和服务状态，再决定恢复哪个文件。不要直接清除尚未验证的 .previous。
+
+Windows 打包默认使用固定摘要的官方归档。定制时同时设置 YAMABIKO_ZIP、YAMABIKO_VERSION 和 YAMABIKO_SHA256。内核精简包不含 Flutter 和 Wintun，TSUI 打包时单独提供 Wintun。已安装的旧 TSUI 仍使用旧更新逻辑。
+
+## 传输开关
+
+在进程启动前设置 TSU_DISABLE，用逗号分隔。默认沿用 perf.9 的增强行为。guard 关闭发送预算，interactive 关闭短流优先，yield 禁止预测性修复让位，credit 恢复原信用反馈时机，history 恢复初始化时绑定历史。all 关闭上述五项，不影响取消流和诊断代码。性能对照仍须保留原版程序。未知值会阻止进程启动。TSU_PERF6=1 配合详细日志开启诊断。
+
+## 开发与发布
+
+1. 两个 Fork 的 dev 推送触发候选构建与上游合并预检。GitHub 定时与手动入口要求相应工作流已进入默认分支。自动预检只读，冲突保留在任务摘要。
+2. 在独立同步分支合并对应上游标签。核查传输算法、握手、配置、控制 API 和测试变更。同步更新 upstream.version、工作区及候选版本。先固定传输库，再更新客户端 transport.lock。
+3. 通过混合互联和性能验收后，用同一版本的正式标签分别创建发行。Yamabiko 资产命名如 yamabiko-310.34-perf.10-windows-amd64.zip、yamabiko-310.34-perf.10-linux-arm64.tar.gz。上传归档、SHA256SUMS 和 commits.txt，重新下载核验。TSUI 本体沿用独立的签名发行流程。
+4. 服务端安装与回退见 cytusc/tsubasa 的 deploy/isolated。旧版试用脚本只用于历史记录。
+
+## 本轮候选
+
+客户端构建提交 551660d24253010b254ba56a0a84f73e5a808e15，传输库 0b35eea358dcfb576faf83e66d2c272cc40468fe。后续两仓各有一次仅涉及 CI 的提交。官方 v312.25 预检发现 internal/stream/conn.go、relay/batch_linux.go、relay/streams.go 和 internal/socks/socks.go 内容冲突，继续使用 v310.34 基线。
+
+Windows 经新加坡独立端口进行官方 v310.34 与自编译 perf.10 四种交叉互联，24 次 HTTPS 首响应符合预期。perf.9 与 perf.10 采用正反序各两轮 30 秒混合负载，各 82 个短请求。平均吞吐 58.81 与 59.70 Mbps，首字节 P95 为 484 与 512 ms，P99 为 714 与 709 ms。尾部延迟尚未通过验收，不能据此替换现有稳定版。

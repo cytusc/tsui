@@ -1,6 +1,7 @@
 import { useEffect, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { ChevronRight, FlaskConical, Pencil, RotateCcw } from 'lucide-react'
 import { ConfirmDialog } from '@/components/dialogs'
+import { KernelManager } from '@/components/kernel-manager'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ListCard, ListFoot, ListHead } from '@/components/ui/card'
@@ -784,6 +785,7 @@ export function Settings({ gatewayMode, draft, setDraft }: {
         </Button>
       </div>
 
+      <KernelManager disabled={busy || stagedFields.length > 0} />
       <ListCard>
             <ListHead>
               基础配置 · 内核与网络

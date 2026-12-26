@@ -8,6 +8,8 @@ pub mod groups;
 pub mod home;
 #[cfg(target_os = "linux")]
 mod host;
+#[cfg(any(windows, target_os = "linux"))]
+mod kernel;
 pub mod offline;
 pub mod preview;
 pub mod rules;

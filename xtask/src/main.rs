@@ -164,14 +164,28 @@ fn windows(files: &mut Files) -> Result {
         pe(&data, Some(sub))?;
         files.insert(name.into(), data);
     }
-    let version = "v310.34";
+    let version = env::var("YAMABIKO_VERSION").unwrap_or_else(|_| "v310.34".into());
+    if version != "v310.34" && env::var_os("YAMABIKO_ZIP").is_none() {
+        return Err("YAMABIKO_VERSION requires YAMABIKO_ZIP".into());
+    }
+    let expected = env::var("YAMABIKO_SHA256").unwrap_or_else(|_| {
+        "f9ae5132679627e681c6afde6cd43c0f3c0a2dcbd8ccb10a2c00c5a978927dc1".into()
+    });
     let path = cached(
         &format!(
             "https://github.com/AFK-in-RL/yamabiko/releases/download/{version}/yamabiko-310.34-windows-amd64.zip"
         ),
-        "f9ae5132679627e681c6afde6cd43c0f3c0a2dcbd8ccb10a2c00c5a978927dc1",
+        &expected,
         "YAMABIKO_ZIP",
     )?;
+    if digest(&path)? != expected
+        || version.is_empty()
+        || !version
+            .bytes()
+            .all(|c| c.is_ascii_digit() || b"v.-perf".contains(&c))
+    {
+        return Err("invalid YAMABIKO_VERSION or YAMABIKO_SHA256".into());
+    }
     extract(
         path,
         &[

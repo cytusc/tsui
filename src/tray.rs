@@ -6,7 +6,7 @@ mod elevated;
 
 use self::elevated::{ElevatedKernel, kernel_job, launch_elevated};
 pub use self::elevated::{is_elevated, run_elevated_kernel};
-use crate::{api, config, updater};
+use crate::{api, config};
 use serde_json::Value;
 use std::{
     env,
@@ -866,14 +866,14 @@ fn restart_managed(shared: &Shared) -> Result<(), String> {
 }
 
 fn update_kernel(shared: &'static Shared) {
-    if shared.busy.swap(true, Ordering::SeqCst) {
+    if shared.busy.load(Ordering::SeqCst) {
         return;
     }
     let _ = thread::Builder::new()
         .name("tsui-update".into())
         .spawn(move || {
             let result = run_update(shared);
-            shared.busy.store(false, Ordering::SeqCst);
+
             let now = probe_tun(&shared.base);
             shared.tun.store(now, Ordering::SeqCst);
             post_refresh(shared);
@@ -886,60 +886,49 @@ fn update_kernel(shared: &'static Shared) {
 }
 
 fn run_update(shared: &Shared) -> Result<Option<String>, String> {
-    let core = shared
-        .core
-        .clone()
-        .ok_or("找不到 yamabiko.exe：请确认内核位于程序目录中")?;
-    let current = updater::installed_version(&core)
-        .or_else(|| kernel_status_version(&shared.base))
-        .unwrap_or_else(|| "未知".into());
-    let release = updater::latest_release()?;
-    if !updater::is_newer(&release.version, &current) {
-        return Ok(Some(format!(
-            "当前内核 {current} 已是最新版本（上游 {}）。",
-            release.tag
-        )));
+    let current = kernel_status_version(&shared.base).ok_or("请先启动内核")?;
+    let source = crate::kernel::channel(&current)?;
+    let tag = crate::kernel::check(source)?;
+    if !crate::kernel::newer(&tag, &current) {
+        return Ok(Some(format!("当前内核 {current} 已是当前渠道最新版本。")));
     }
-    let prompt = format!(
-        "发现上游 yamabiko 内核新版本 {}（当前 {}）。\n\n是否下载并替换程序目录中的 {}？\n更新期间会短暂停止内核。",
-        release.tag,
-        current,
-        core.file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("yamabiko.exe")
-    );
-    if !confirm_box(&prompt) {
+    if !confirm_box(&format!(
+        "将内核从 {current} 升级到 {tag}？连接将短暂中断。"
+    )) {
         return Ok(None);
     }
-    let staged = updater::download_staged(&release, &core)?;
-    let was_online = match stop_managed_kernel(shared) {
-        Ok(was_running) => was_running,
-        Err(err) => {
-            let _ = fs::remove_file(&staged);
-            return Err(err);
-        }
-    };
-    // Release the executable held by the elevated session before replacing it.
-    if let Some(session) = shared.elevated.lock().expect("elevated kernel").as_ref()
-        && let Err(err) = session.shutdown()
-    {
-        let _ = fs::remove_file(&staged);
-        return Err(err);
+    crate::kernel::install(source, &tag, &shared.base)?;
+    Ok(Some(format!("内核已更新到 {tag}。")))
+}
+
+pub(crate) fn managed_core() -> Result<PathBuf, String> {
+    SHARED
+        .get()
+        .and_then(|s| s.core.clone())
+        .ok_or("找不到受管内核".into())
+}
+
+pub(crate) fn switch_core(tag: &str) -> Result<(), String> {
+    let shared = SHARED.get().ok_or("托盘未运行")?;
+    let core = managed_core()?;
+    if shared.busy.swap(true, Ordering::SeqCst) {
+        return Err("内核忙".into());
     }
-    if let Err(err) = updater::install_staged(&staged, &core, &release.tag) {
-        let restart = was_online
-            .then(|| start_kernel(shared, false).err())
-            .flatten();
-        return Err(match restart {
-            Some(restart) => format!("更新失败：{err}；并且旧内核重启失败：{restart}"),
-            None => format!("更新失败：{err}"),
-        });
-    }
-    if was_online {
-        start_kernel(shared, false)
-            .map_err(|err| format!("内核已更新到 {}，但重新启动失败：{err}", release.tag))?;
-    }
-    Ok(Some(format!("内核已更新到 {}。", release.tag)))
+    let result = crate::kernel::windows_switch(
+        &core,
+        &shared.base,
+        tag,
+        || {
+            stop_managed_kernel(shared)?;
+            if let Some(session) = shared.elevated.lock().expect("elevated kernel").take() {
+                session.shutdown()?;
+            }
+            Ok(())
+        },
+        || start_kernel(shared, false),
+    );
+    finish_kernel_action(shared, Ok(()), false);
+    result
 }
 
 fn kernel_status_version(base: &str) -> Option<String> {
