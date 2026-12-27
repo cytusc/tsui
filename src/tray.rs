@@ -115,7 +115,7 @@ pub fn start(base: &str, panel_url: &str, web_root: &Path, port: u16) {
     let taskbar_created = unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) };
     // 已提权启动的托盘进程把自身与内核放进同一 Job，退出时一并清理内核。
     let job = if is_elevated() {
-        match kernel_job() {
+        match kernel_job(true) {
             Ok(job) => Some(job),
             Err(err) => {
                 eprintln!("{err}");

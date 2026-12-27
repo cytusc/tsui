@@ -213,6 +213,7 @@ fn respond(
                         source,
                         base,
                         crate::kernel::Action::Confirm {
+                            from: body["from"].as_str().unwrap_or_default(),
                             tag: body["version"].as_str().unwrap_or_default(),
                             hash: body["hash"].as_str().unwrap_or_default(),
                         },

@@ -5,21 +5,14 @@ use std::{fs, io::Read, path::Path, sync::Mutex, time::Duration};
 
 type Result<T> = std::result::Result<T, String>;
 const LIMIT: u64 = 64 << 20;
-// Keep one verified binary in memory. A dismissed dialog never leaves a .next file.
-struct Prepared {
-    from: String,
-    tag: String,
-    hash: String,
-    data: Vec<u8>,
-}
-static PREPARED: Mutex<Option<Prepared>> = Mutex::new(None);
+static BUSY: Mutex<()> = Mutex::new(());
 
 pub fn busy() -> bool {
     #[cfg(target_os = "linux")]
     if Path::new(PENDING).exists() {
         return true;
     }
-    PREPARED.try_lock().is_err()
+    BUSY.try_lock().is_err()
 }
 
 fn version(v: &str) -> Option<(Vec<u32>, Option<u32>)> {
@@ -208,7 +201,11 @@ fn stage(core: &Path, data: &[u8]) -> Result<()> {
     if core.with_extension("previous").exists() {
         return Err("检测到上次未完成的切换，已保留恢复文件".into());
     }
-    let mut file = fs::File::create_new(&next).map_err(io)?;
+    write_binary(&next, data)
+}
+
+fn write_binary(next: &Path, data: &[u8]) -> Result<()> {
+    let mut file = fs::File::create_new(next).map_err(io)?;
     let res = (|| {
         use std::io::Write;
         file.write_all(data).map_err(io)?;
@@ -217,7 +214,7 @@ fn stage(core: &Path, data: &[u8]) -> Result<()> {
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&next, fs::Permissions::from_mode(0o755)).map_err(io)?;
+            fs::set_permissions(next, fs::Permissions::from_mode(0o755)).map_err(io)?;
         }
         Ok(())
     })();
@@ -276,9 +273,19 @@ fn live(base: &str) -> Result<Value> {
 pub fn snapshot(base: &str, managed: bool) -> Result<Value> {
     let status = live(base)?;
     let v = status["version"].as_str().ok_or("缺少运行版本")?;
-    Ok(
-        json!({"version":v,"channel":channel(v)?,"managed":managed,"busy":busy(),"arch":std::env::consts::ARCH,"os":std::env::consts::OS}),
-    )
+    let mut local = serde_json::Map::new();
+    if managed {
+        let core = managed_core()?;
+        for source in ["official", "custom"] {
+            if let Some(info) = installed(&core, source).filter(|s| !newer(v, &s.version)) {
+                local.insert(source.to_owned(), json!(info));
+            }
+        }
+    }
+    Ok(json!({
+        "version":v, "channel":channel(v)?, "managed":managed, "busy":busy(),
+        "arch":std::env::consts::ARCH, "os":std::env::consts::OS, "installed":local
+    }))
 }
 
 fn healthy(v: &Value, tag: &str) -> bool {
@@ -412,19 +419,95 @@ pub fn executor() -> Result<()> {
 
 pub enum Action<'a> {
     Download,
-    Confirm { tag: &'a str, hash: &'a str },
+    Confirm {
+        from: &'a str,
+        tag: &'a str,
+        hash: &'a str,
+    },
     Install(&'a str),
 }
 
-fn take_download(
-    slot: &mut Option<Prepared>,
-    current: &str,
-    tag: &str,
-    hash: &str,
-) -> Result<Vec<u8>> {
-    slot.take_if(|p| p.from == current && p.tag == tag && p.hash == hash)
-        .map(|p| p.data)
-        .ok_or_else(|| "运行版本或下载内容已变化，请重新下载".into())
+#[derive(serde::Serialize, serde::Deserialize)]
+struct LocalKernel {
+    version: String,
+    hash: String,
+}
+
+fn managed_core() -> Result<std::path::PathBuf> {
+    #[cfg(windows)]
+    return crate::tray::managed_core();
+    #[cfg(target_os = "linux")]
+    return Ok(Path::new(CORE).to_owned());
+}
+
+fn local_dir(core: &Path, source: &str) -> std::path::PathBuf {
+    core.with_file_name("kernels").join(source)
+}
+
+fn installed(core: &Path, source: &str) -> Option<LocalKernel> {
+    repo(source).ok()?;
+    let dir = local_dir(core, source);
+    let info: LocalKernel = crate::update::read_json(&dir.join("current.json"))?;
+    (channel(&info.version).ok()? == source
+        && info.hash.len() == 64
+        && info.hash.bytes().all(|b| b.is_ascii_hexdigit())
+        && dir.join(&info.hash).is_file())
+    .then_some(info)
+}
+
+// Publish the new binary before changing the pointer, so an interrupted
+// download never invalidates the previously installed version.
+fn save_local(core: &Path, tag: &str, data: &[u8]) -> Result<LocalKernel> {
+    let source = channel(tag)?;
+    let dir = local_dir(core, source);
+    let old = installed(core, source);
+    let info = LocalKernel {
+        version: format!("v{}", tag.trim_start_matches('v')),
+        hash: digest(data),
+    };
+    fs::create_dir_all(&dir).map_err(io)?;
+    let tmp = dir.join(format!("{}.tmp", std::process::id()));
+    let path = dir.join(&info.hash);
+    write_binary(&tmp, data)?;
+    if let Err(err) = fs::rename(&tmp, &path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(io(err));
+    }
+    crate::update::write_json_atomic(&dir.join("current.json"), &info)?;
+    if let Some(old) = old.filter(|old| old.hash != info.hash) {
+        let _ = fs::remove_file(dir.join(old.hash));
+    }
+    Ok(info)
+}
+
+fn local_data(core: &Path, source: &str, tag: &str, hash: &str) -> Result<Vec<u8>> {
+    let info = installed(core, source)
+        .filter(|info| info.version == tag && info.hash == hash)
+        .ok_or("本地内核已变化，请刷新后重试")?;
+    let data = fs::read(local_dir(core, source).join(info.hash)).map_err(io)?;
+    if digest(&data) != hash {
+        return Err("本地内核校验失败，请重新下载安装".into());
+    }
+    Ok(data)
+}
+
+fn prepare_switch(core: &Path, current: &str, tag: &str, data: &[u8]) -> Result<()> {
+    let active = channel(current)?;
+    if active == channel(tag)? {
+        if !newer(tag, current) {
+            return Err("当前渠道没有更高版本".into());
+        }
+    } else {
+        // Import the original kernel before stopping it. Keep any newer local upgrade.
+        let saved = installed(core, active);
+        let reusable = saved.is_some_and(|s| {
+            !newer(current, &s.version) && local_data(core, active, &s.version, &s.hash).is_ok()
+        });
+        if !reusable {
+            save_local(core, current, &fs::read(core).map_err(io)?)?;
+        }
+    }
+    stage(core, data)
 }
 
 pub fn install(source: &str, tag: &str, base: &str) -> Result<Value> {
@@ -432,14 +515,11 @@ pub fn install(source: &str, tag: &str, base: &str) -> Result<Value> {
 }
 
 pub fn manage(source: &str, base: &str, action: Action<'_>) -> Result<Value> {
-    let mut slot = PREPARED.try_lock().map_err(|_| "内核操作正在进行")?;
+    let _guard = BUSY.try_lock().map_err(|_| "内核操作正在进行")?;
     if crate::update::writes_blocked() {
         return Err("应用升级正在进行".into());
     }
-    #[cfg(windows)]
-    let core = crate::tray::managed_core()?;
-    #[cfg(target_os = "linux")]
-    let core = Path::new(CORE).to_owned();
+    let core = managed_core()?;
     #[cfg(target_os = "linux")]
     if Path::new(PENDING).exists() || base != "http://127.0.0.1:19349" {
         return Err("需要已启动的受管网关".into());
@@ -448,11 +528,11 @@ pub fn manage(source: &str, base: &str, action: Action<'_>) -> Result<Value> {
     let current = status["version"].as_str().ok_or("缺少运行版本")?;
     let active = channel(current)?;
     let (tag, data) = match action {
-        Action::Confirm { tag, hash } => {
-            if channel(tag)? != source {
-                return Err("内核渠道与版本不匹配".into());
+        Action::Confirm { from, tag, hash } => {
+            if current != from {
+                return Err("运行版本已变化，请刷新后重试".into());
             }
-            (tag, take_download(&mut slot, current, tag, hash)?)
+            (tag, local_data(&core, source, tag, hash)?)
         }
         Action::Download | Action::Install(_) => {
             let release = latest(source)?;
@@ -462,28 +542,32 @@ pub fn manage(source: &str, base: &str, action: Action<'_>) -> Result<Value> {
             if active == source && !newer(&release.tag, current) {
                 return Err("当前渠道没有更高版本".into());
             }
-            if let Action::Install(tag) = action {
-                (tag, download(&release)?)
+            let saved = installed(&core, source);
+            if saved
+                .as_ref()
+                .is_some_and(|s| newer(&s.version, &release.tag))
+            {
+                return Err("已安装的内核版本高于当前发行版".into());
+            }
+            let existing = saved
+                .as_ref()
+                .filter(|s| s.version == release.tag)
+                .and_then(|s| local_data(&core, source, &s.version, &s.hash).ok());
+            let (data, info) = if let (Some(data), Some(info)) = (existing, saved) {
+                (data, info)
             } else {
-                // Reuse a cancelled download only after rechecking the published digest.
-                let response = json!({"version":release.tag,"hash":release.hash,"from":current});
-                if !slot.as_ref().is_some_and(|p| {
-                    p.from == current && p.tag == release.tag && p.hash == release.hash
-                }) {
-                    let data = download(&release)?;
-                    *slot = Some(Prepared {
-                        from: current.to_owned(),
-                        tag: release.tag,
-                        hash: release.hash,
-                        data,
-                    });
-                }
-                return Ok(response);
+                let data = download(&release)?;
+                let info = save_local(&core, &release.tag, &data)?;
+                (data, info)
+            };
+            if let Action::Install(tag) = action {
+                (tag, data)
+            } else {
+                return Ok(json!({"version":info.version,"hash":info.hash,"from":current}));
             }
         }
     };
-    *slot = None;
-    stage(&core, &data)?;
+    prepare_switch(&core, current, tag, &data)?;
     #[cfg(windows)]
     let result = crate::tray::switch_core(tag);
     #[cfg(target_os = "linux")]
@@ -499,22 +583,50 @@ pub fn manage(source: &str, base: &str, action: Action<'_>) -> Result<Value> {
 mod tests {
     use super::*;
     #[test]
-    fn confirmation_consumes_only_matching_download_once() {
-        let mut slot = Some(Prepared {
-            from: "310.34".into(),
-            tag: "v310.34-perf.1".into(),
-            hash: "abc".into(),
-            data: vec![42],
-        });
+    fn local_switch_survives_restart_and_round_trip() {
+        let dir = std::env::temp_dir().join(format!("tsui-local-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let core = dir.join("yamabiko.exe");
+        fs::write(&core, b"official").unwrap();
         let tag = "v310.34-perf.1";
-        assert!(take_download(&mut slot, "310.35", tag, "abc").is_err());
-        assert!(take_download(&mut slot, "310.34", "v310.35", "abc").is_err());
-        assert!(take_download(&mut slot, "310.34", tag, "def").is_err());
-        assert_eq!(
-            take_download(&mut slot, "310.34", tag, "abc").unwrap(),
-            vec![42]
+        save_local(&core, tag, b"custom").unwrap();
+        assert!(!core.with_extension("next").exists());
+        assert_eq!(fs::read(&core).unwrap(), b"official");
+        for (from, source, expected) in [
+            ("310.34", "custom", "custom"),
+            ("310.34-perf.1", "official", "official"),
+            ("310.34", "custom", "custom"),
+        ] {
+            let saved = installed(&core, source).unwrap();
+            let data = local_data(&core, source, &saved.version, &saved.hash).unwrap();
+            prepare_switch(&core, from, &saved.version, &data).unwrap();
+            switch(&core, &saved.version, || Ok(()), |_| Ok(())).unwrap();
+            assert_eq!(fs::read(&core).unwrap(), expected.as_bytes());
+        }
+        let old = installed(&core, "official").unwrap();
+        let bytes = local_data(&core, "official", &old.version, &old.hash).unwrap();
+        prepare_switch(&core, tag, &old.version, &bytes).unwrap();
+        let failed = switch(
+            &core,
+            &old.version,
+            || Ok(()),
+            |v| {
+                if v.is_some() {
+                    return Err("probe failed".into());
+                }
+                Ok(())
+            },
         );
-        assert!(take_download(&mut slot, "310.34", tag, "abc").is_err());
+        assert!(failed.is_err());
+        assert_eq!(fs::read(&core).unwrap(), b"custom");
+        assert!(local_data(&core, "official", &old.version, &old.hash).is_ok());
+        let new = save_local(&core, "v310.35", b"new").unwrap();
+        assert!(local_data(&core, "official", &old.version, &old.hash).is_err());
+        assert!(local_data(&core, "custom", &new.version, &new.hash).is_err());
+        fs::write(local_dir(&core, "official").join(&new.hash), b"bad").unwrap();
+        assert!(local_data(&core, "official", &new.version, &new.hash).is_err());
+        assert!(installed(&core, "../custom").is_none());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

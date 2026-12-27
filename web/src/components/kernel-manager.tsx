@@ -9,8 +9,17 @@ const channels = ['official', 'custom'] as const
 type Channel = typeof channels[number]
 const labels = { official: '官方稳定版', custom: '自编译性能版' }
 const sources = { official: 'AFK-in-RL/yamabiko', custom: 'cytusc/yamabiko' }
-type Runtime = { channel: Channel; version: string; managed: boolean; busy: boolean; os: string; arch: string }
-type Target = { channel: Channel; version: string; hash: string; from: string }
+type LocalKernel = { version: string; hash: string }
+type Runtime = {
+  channel: Channel
+  version: string
+  managed: boolean
+  busy: boolean
+  os: string
+  arch: string
+  installed: Partial<Record<Channel, LocalKernel>>
+}
+type Target = LocalKernel & { channel: Channel; from: string }
 const read = (signal?: AbortSignal) => request<Runtime>('kernel', undefined, signal)
 const normalize = (version: string) => version.replace(/^v/, '')
 
@@ -33,12 +42,18 @@ export function KernelManager({ disabled }: { disabled: boolean }) {
     try {
       const current = await read()
       setRuntime(current)
-      setMessage(current.channel === channel
-        ? '正在检查更新，发现新版后将自动下载并校验。'
+      const saved = current.installed[channel]
+      setMessage(current.channel === channel || saved
+        ? '正在检查更新，发现新版后将自动下载并保存。'
         : '正在下载并校验内核，当前连接不受影响。')
       const downloaded = await request<Omit<Target, 'channel'>>('kernel/download', { channel })
       if (downloaded.from !== current.version) throw new Error('运行版本已变化，请刷新后重试。')
-      setMessage('')
+      setRuntime({ ...current, installed: { ...current.installed, [channel]: downloaded } })
+      if (saved?.hash === downloaded.hash && saved.version === downloaded.version) {
+        setMessage('本地内核已是最新版本。')
+        return
+      }
+      setMessage('内核已保存到本地，取消后仍可随时切换。')
       setTarget({ ...downloaded, channel })
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '内核下载失败，请重试。')
@@ -66,6 +81,7 @@ export function KernelManager({ disabled }: { disabled: boolean }) {
         ? '新内核已通过运行检查。' : '切换未确认，请核对运行版本和网关日志。')
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '切换连接中断，请刷新核对运行状态。')
+      await read().then(setRuntime).catch(() => undefined)
     } finally {
       setTarget(undefined)
     }
@@ -79,6 +95,9 @@ export function KernelManager({ disabled }: { disabled: boolean }) {
       </ListHead>
       {channels.map(channel => {
         const active = runtime?.channel === channel
+        const saved = runtime?.installed[channel]
+        const ready = saved && (!active || normalize(saved.version) !== normalize(runtime.version))
+        const locked = disabled || !runtime?.managed || !!checking || !!target
         return (
           <div key={channel} className="flex flex-wrap items-center gap-2 border-b border-line-2 px-3.5 py-2.5">
             <div className="min-w-0 flex-1 basis-[180px]">
@@ -86,21 +105,30 @@ export function KernelManager({ disabled }: { disabled: boolean }) {
                 {labels[channel]}
                 {channel === 'official' && <Badge plain variant="muted">默认</Badge>}
                 {active && <Badge plain variant="green">运行中 · {runtime.version}</Badge>}
+                {ready && <Badge plain variant="accent">已安装 · {saved.version}</Badge>}
               </div>
               <div className="mt-0.5 text-[11.5px] text-muted-foreground">{sources[channel]}</div>
             </div>
-            <Button size="sm" variant={active ? 'outline' : 'default'} disabled={disabled || !runtime?.managed || !!checking || !!target}
-              onClick={() => void check(channel)}>
-              {checking === channel ? (active ? '检查并下载…' : '下载校验中…') : (active ? '检查更新' : '下载安装')}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant={active || saved ? 'outline' : 'default'} disabled={locked}
+                onClick={() => void check(channel)}>
+                {checking === channel ? '正在处理…' : (active || saved ? '检查更新' : '下载安装')}
+              </Button>
+              {ready && runtime && (
+                <Button size="sm" disabled={locked}
+                  onClick={() => setTarget({ ...saved, channel, from: runtime.version })}>
+                  {active ? '应用更新' : '切换内核'}
+                </Button>
+              )}
+            </div>
           </div>
         )
       })}
       <ListFoot><span role="status">{message || (runtime && !runtime.managed
-        ? '当前为外部内核，请通过托盘或受管网关切换。' : '切换保留配置和分流，健康检查失败时恢复原内核。')}</span></ListFoot>
+        ? '当前为外部内核，请通过托盘或受管网关切换。' : '已安装的内核可离线切换，配置和分流保持不变。')}</span></ListFoot>
       <ConfirmDialog open={!!target} onOpenChange={open => { if (!open) setTarget(undefined) }}
         title="确认更换内核" confirmLabel="开始切换内核" onConfirm={install}
-        description="下载和校验已完成。切换时连接会短暂中断，配置和分流将保留。">
+        description="将使用本地内核，无需重新下载。切换时连接会短暂中断。">
         {target && runtime && (
           <div className="space-y-3">
             <div className="grid gap-2 sm:grid-cols-2">
@@ -110,7 +138,7 @@ export function KernelManager({ disabled }: { disabled: boolean }) {
                 <div className="mt-1 break-all font-mono text-xs">v{normalize(runtime.version)}</div>
               </div>
               <div className="rounded-xl border border-primary/30 bg-primary-soft p-3">
-                <div className="text-xs font-medium text-primary">即将切换 · 已校验</div>
+                <div className="text-xs font-medium text-primary">即将切换 · 已安装</div>
                 <div className="mt-2 text-sm font-semibold">{labels[target.channel]}</div>
                 <div className="mt-1 break-all font-mono text-xs">v{normalize(target.version)}</div>
               </div>

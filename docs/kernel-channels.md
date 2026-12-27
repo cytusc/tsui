@@ -13,7 +13,9 @@ Yamabiko 的 transport.lock 固定传输库完整提交。同步上游后检查 
 
 在设置页的内核管理中查看当前渠道。只有 Windows 托盘管理的内核和 Linux 受管网关允许切换。外部 Web 面板只读。托盘菜单只查询运行中内核所属的渠道。Windows 本地沿用 yamabiko.exe，Linux 沿用 /opt/tsu/yamabiko，不改节点与专用分流。新安装 Linux 网关仍需通过 YAMABIKO 提供客户端。
 
-官方来源为 AFK-in-RL/yamabiko，自编译来源为 cytusc/yamabiko。只选 GitHub 最新正式 Release，匹配当前操作系统、架构和发行版本。必须有 GitHub 提供的 SHA256，预发布、草稿和跨渠道标签均不参与自动选择。此校验不替代独立的发行者签名。首次发布自编译正式包前，不能通过在线渠道切回自编译版，请保留可信安装包。
+官方来源为 AFK-in-RL/yamabiko，自编译来源为 cytusc/yamabiko。下载安装和检查更新时只选 GitHub 最新正式 Release，匹配当前操作系统、架构和发行版本。必须有 GitHub 提供的 SHA256，预发布、草稿和跨渠道标签均不参与自动选择。此校验不替代独立的发行者签名。
+
+面板将两种内核分别保存在运行文件旁的 `kernels/official/` 和 `kernels/custom/`。每个目录的 `current.json` 记录版本及内核文件的 SHA-256，文件以摘要命名。首次切换渠道前会保存原有内核。取消确认、关闭面板或重启后仍可直接选择“切换内核”。确认时只校验和读取本地文件，无需访问 GitHub。已下载的同渠道新版可通过“应用更新”启用。
 
 切换使用同目录 .next 与 .previous 暂存。版本和活跃路径检查失败会尝试恢复原文件，成功后清除旧文件。Linux 由独立 systemd 定时任务执行，Web 会随网关重启。可通过 journalctl -u tsu-kernel-switch 诊断。遇到断电或主机重启导致的遗留文件时，先核实运行进程、文件摘要和服务状态，再决定恢复哪个文件。不要直接清除尚未验证的 .previous。
 

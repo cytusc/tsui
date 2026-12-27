@@ -19,9 +19,9 @@ use windows_sys::Win32::{
     Storage::FileSystem::FILE_SHARE_READ,
     System::{
         JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-            SetInformationJobObject,
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
         },
         Threading::{
             CreateEventW, GetCurrentProcess, INFINITE, OpenProcess, OpenProcessToken,
@@ -167,7 +167,7 @@ pub fn run_elevated_kernel(args: Vec<OsString>) -> Result<(), String> {
         .share_mode(FILE_SHARE_READ)
         .open(core)
         .map_err(|err| format!("无法打开 yamabiko：{err}"))?;
-    let _job = kernel_job()?;
+    let _job = kernel_job(false)?;
     signal(&events[IDLE])?;
     let control = [
         parent.as_raw_handle(),
@@ -259,13 +259,17 @@ fn wait_any(handles: &[HANDLE]) -> Result<u32, String> {
     }
 }
 
-pub(super) fn kernel_job() -> Result<OwnedHandle, String> {
+pub(super) fn kernel_job(allow_updater: bool) -> Result<OwnedHandle, String> {
     let job = own_handle(
         unsafe { CreateJobObjectW(null(), null()) },
         "无法创建内核进程组",
     )?;
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // Only children explicitly requesting CREATE_BREAKAWAY_FROM_JOB leave the tray job.
+    if allow_updater {
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+    }
     if unsafe {
         SetInformationJobObject(
             job.as_raw_handle(),
@@ -281,6 +285,54 @@ pub(super) fn kernel_job() -> Result<OwnedHandle, String> {
         ));
     }
     Ok(job)
+}
+
+#[test]
+fn tray_job_keeps_kernel_but_releases_updater() {
+    use std::os::windows::{io::IntoRawHandle, process::CommandExt};
+    use std::process::{Command, Stdio};
+    use windows_sys::Win32::System::{
+        JobObjects::IsProcessInJob, Threading::CREATE_BREAKAWAY_FROM_JOB,
+    };
+
+    const MODE: &str = "TSUI_TEST_TRAY_JOB";
+    let child = |mode: &str| {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.arg("tray_job_keeps_kernel_but_releases_updater")
+            .env(MODE, mode);
+        cmd
+    };
+    match std::env::var(MODE).as_deref() {
+        Ok("probe") => {
+            std::io::stdin().read_line(&mut String::new()).unwrap();
+        }
+        Ok("tray") => {
+            // Let Windows close the job on process exit, just like the real tray.
+            let job = kernel_job(true).unwrap().into_raw_handle();
+            for (flags, expected) in [(0, true), (CREATE_BREAKAWAY_FROM_JOB, false)] {
+                let mut process = child("probe")
+                    .creation_flags(flags)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .spawn()
+                    .unwrap();
+                let mut member = 0;
+                let ok = unsafe { IsProcessInJob(process.as_raw_handle(), job, &mut member) };
+                assert!(process.wait().unwrap().success());
+                assert_ne!(ok, 0);
+                assert_eq!(member != 0, expected);
+            }
+        }
+        _ => {
+            // Assigning the test runner itself would affect unrelated tests.
+            let output = child("tray").output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+        }
+    }
 }
 
 pub(super) fn launch_elevated(exe: &Path, args: &str) -> Result<OwnedHandle, String> {
