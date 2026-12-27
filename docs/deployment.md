@@ -2,12 +2,60 @@
 
 ## Linux 在线首装
 
-复制 [README 的对应命令](../README.md#linux-一键安装)。三个角色共用 TSUI Release 附件 `tsui-install.pyz`。需要 Python 3.9 或更新版本并包含 `tarfile.data_filter` 补丁。升级系统 Python 可获得该补丁。安装器与 `tsui-install.pyz.sha256` 可在发布页单独下载核对。
+在 root 终端执行以下命令，按提示选择角色。也可在命令末尾加 `tsubasa`、`yamabiko` 或 `tsui`。脚本保留标准输入供交互使用，下载安装包后按对应正式版本的校验文件核对 SHA256。
 
-- `tsui` 仅用于 Linux ARM64，按网关现有 `eth0` 网络配置安装。默认官方渠道，追加 `--kernel custom` 可选择自编译版。
-- `yamabiko` 和 `tsubasa` 支持 Linux AMD64、ARM64。两端可追加同一个 `--kernel v313.05-perf.2` 固定版本。两端均会启动服务并设为开机启动。
-- 安装后分别用 `systemctl status tsu-web.socket`、`systemctl status yamabiko`、`systemctl status tsubasa-tun` 核对。使用 `--check` 时只检查发布元数据，不安装。
-- 维护者运行 `bash scripts/package-installer.sh` 可生成与 CI 相同结构的安装器和校验文件。发布前可在测试机使用 `sudo python3 -I tsui-install.pyz <角色>`。
+```bash
+bash <(wget -qO- https://raw.githubusercontent.com/cytusc/tsui/main/install.sh)
+```
+
+若系统已有 curl，可以用 `bash <(curl -fsSL https://raw.githubusercontent.com/cytusc/tsui/main/install.sh)`。也可先下载并查看 [install.sh](../install.sh)，再用 `bash install.sh` 执行。需要 Linux、Bash、curl、tar、sha256sum、flock、iproute2、systemd 和 `/dev/net/tun`。无需安装 Python。
+
+| 角色 | 架构 | 默认内核 | 安装后命令 |
+| --- | --- | --- | --- |
+| `tsubasa` | AMD64、ARM64 | 自编译服务端 | `tsubasa` |
+| `yamabiko` | AMD64、ARM64 | 自编译客户端 | `yamabikoctl` |
+| `tsui` | ARM64 | 官方客户端 | `tsu` 和 `tsuictl` |
+
+服务端需要 iptables，默认启用转发、NAT 和 UDP 15300。用 `tsubasa node` 在管理员终端查看节点，链接包含密钥。独立客户端使用隐藏输入，启动 TUN 可能改变远程访问路由。网关需要 eth0 上唯一的静态私网 IPv4 /24 及同网段默认路由，详见[网关要求](../deploy/README.md)。
+
+首装参数 `--kernel custom` 或 `--kernel official` 选择渠道，也可指定标签。服务端只支持自编译版。`--tsui v0.2.11` 可固定网关版本。`--check` 只查询版本和 SHA256，不安装。
+
+### 已有主机补装管理命令
+
+根据已安装的角色选一条。`--manage` 检查服务单元，在 `/usr/local/bin` 写入管理命令，不重装、不重启服务。已有官方独立客户端请追加 `--kernel official`，让后续升级继续使用官方版。需要更新管理脚本时，可重新执行同一条命令。
+
+```bash
+bash <(wget -qO- https://raw.githubusercontent.com/cytusc/tsui/main/install.sh) tsubasa --manage
+bash <(wget -qO- https://raw.githubusercontent.com/cytusc/tsui/main/install.sh) yamabiko --manage
+bash <(wget -qO- https://raw.githubusercontent.com/cytusc/tsui/main/install.sh) tsui --manage
+```
+
+## 独立服务升级和离线回退
+
+在对应主机直接执行。`help` 列出命令，`status` 查看服务，`logs` 跟踪日志，`start`、`stop`、`restart` 控制运行状态，`enable`、`disable` 管理开机启动。`version` 查看运行版本，`check` 查询可用版本，`upgrade` 或 `update` 升级。
+
+```bash
+# 服务端
+tsubasa status
+tsubasa check
+tsubasa upgrade
+
+# 独立客户端
+yamabikoctl status
+yamabikoctl check
+yamabikoctl upgrade
+```
+
+指定版本可用 `tsubasa upgrade v313.05-perf.3` 或 `yamabikoctl upgrade v313.05-perf.3`。升级会重启服务，请先确认有备用连接。脚本通过 systemd 主进程找到实际程序路径，要求由 root 拥有，名称为标准程序名或带连字符后缀。保留服务单元和配置，摘要一致时跳过重启。切换失败时尝试恢复原程序。启动后检查 5 秒内进程是否稳定、运行路径及摘要是否正确，还需复核真实连接。
+
+回退使用 `/var/backups/tsui/<程序名>/previous` 和本地摘要，要求当前服务正在运行。无需联网或安装目录。每次升级替换程序前会刷新这份备份，手工维护的其他备份不会自动导入。按角色执行一条。
+
+```bash
+tsubasa rollback
+yamabikoctl rollback
+```
+
+网关保留 `tsu` 原有管理功能。`tsuictl upgrade` 向本机面板提交 TSUI 签名更新任务，完成状态请在面板确认。Windows 继续使用应用内更新。
 
 ## 离线部署前准备安装包
 
@@ -28,8 +76,8 @@
 TSUI 独立发版。自编译网关和服务端应使用同一轮验收的内核标签，避免分别查询最新版本时跨过发行时间。下面以已有正式版为例。
 
 ```sh
-python -m scripts.prepare_deploy gateway-arm64 --tsui v0.2.10 --kernel v313.05-perf.2 --output dist/deploy/gateway-313.05-perf.2
-python -m scripts.prepare_deploy server-amd64 --kernel v313.05-perf.2 --output dist/deploy/server-313.05-perf.2
+python -m scripts.prepare_deploy gateway-arm64 --tsui v0.2.11 --kernel v313.05-perf.3 --output dist/deploy/gateway-313.05-perf.3
+python -m scripts.prepare_deploy server-amd64 --kernel v313.05-perf.3 --output dist/deploy/server-313.05-perf.3
 ```
 
 网关使用 `--kernel custom` 获取最新自编译版，使用 `--kernel v313.05` 固定官方版。Windows ZIP 的内核版本由 TSUI 发布包决定，可在安装后的设置页选择其他渠道。下载的摘要来自 GitHub，应用内更新另有签名清单验证。
@@ -43,9 +91,27 @@ python -m scripts.prepare_deploy server-amd64 --kernel v313.05-perf.2 --output d
 
 备份和诊断日志只在受限目录保管。不要上传真实 `.env`、密钥、订阅、节点链接、规则缓存或运行日志。
 
-## 发版前核对
+## 三仓发布
+
+在 TSUI 根目录运行 `python -m scripts.release`，需要 Git 和 Python 3.11+。TSUI 验签使用 Node.js 内置 Ed25519。两个 Go 仓库默认位于 `../tsu-perf-310.34/dev/`，可用 `--kernels` 指定包含 `yamabiko/`、`tsubasa/` 的父目录。只发一组时，仅提供 `--perf` 或 `--tsui`。
 
 1. 从两个 Go 仓库的 `dev` 准备候选，先确定 Tsubasa 提交，再将该完整提交号写入 Yamabiko 的 `transport.lock`。两个 `upstream.version`、`go.work.perf9` 的替换版本和两个 `custom-build.yml` 的候选版本应对齐。新版本使用未发布的标签，避免把候选文件当成已有正式版。
 2. 两个仓库分别推送到 `personal/dev` 后下载对应 Actions 产物。对各自目录执行 `sha256sum -c SHA256SUMS-<版本>`，核实两份 `commits.txt` 中的 `transport` 都等于选定的 Tsubasa 提交。Yamabiko 应有 Linux AMD64、ARM64 和 Windows AMD64 包，Tsubasa 应有两个 Linux 包。不要整体上传本机 `dist`。
-3. 在测试环境完成互联、吞吐、长尾和回退验收。两个仓库分别用已验收提交建立同名 `vX.Y-perf.N` 标签，发布本轮包、校验清单和提交记录。公开后用前面的固定版本命令复核下载。
-4. TSUI 的 `Cargo.toml`、`Cargo.lock` 和 `CHANGELOG.md` 使用同一版本。确认 `main` CI 通过后，在已验收的提交上创建对应 `vX.Y.Z` 标签。发布任务核对版本、生成签名更新清单并上传指定附件。复核 Release 内的 Windows、Linux 归档、`tsui-install.pyz`、校验文件、`update.json`、`update.json.sig` 以及 Windows 内置版本说明。
+3. 完成双端互联、吞吐、长尾和回退验收。TSUI 的 `Cargo.toml`、`Cargo.lock` 和 `CHANGELOG.md` 使用同一版本，推送已验收提交至 `origin/main` 并等待 CI 成功。
+4. 将实际待发标签填入下面的变量。默认只检查，确认候选后再执行带 `--publish` 的命令。脚本不提交工作区、不推送分支，也不会强制覆盖已有标签。
+
+```sh
+# 替换为本次尚未发布的标签
+perf=v313.05-perf.4
+ui=v0.2.12
+python -m scripts.release --perf "$perf" --tsui "$ui"
+python -m scripts.release --perf "$perf" --tsui "$ui" --publish
+```
+
+脚本先检查全部候选的工作区、远端分支、候选构建和版本绑定，再依次推送 Tsubasa、Yamabiko、TSUI 标签。Go 仓库只向 `personal` 的 `cytusc` 项目推送。每仓等待正式附件最长 30 分钟，下载核验通过后才继续。任何一步失败即停止，已发布的标签保留。修复网络或构建后可以用相同命令继续，指向同一提交的标签会跳过推送。提交已变更时使用新的版本号。
+
+复核已有版本只需下面一条命令。它从远端标签取提交，不依赖本地候选状态。会检查各仓附件清单、GitHub SHA256、包内核版本标记、两端 `commits.txt`、校验文件和 TSUI 签名更新清单。安装器的 SHA256 来自同一发布渠道，更新清单签名覆盖两个平台归档。
+
+```sh
+python -m scripts.release --verify --perf v313.05-perf.3 --tsui v0.2.11
+```

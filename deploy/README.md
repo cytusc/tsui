@@ -22,13 +22,13 @@ Yamabiko v310.34 会保存新增节点，但运行中的分流出口表仍需重
 
 需要 root、systemd、iproute2、iptables、nftables、curl 和 TUN。保留 `tsu-gw`、`tsu-wan`、`tsu-lan`、`198.18.98.0/29`、策略优先级和表号 `19349`、标记 `0x19349001`、nft 表 `ip tsu_gateway` 供本服务独占。`172.29.239.2/32` 仅用于专用测试终端。单独的 network namespace 不提供文件系统隔离。
 
-ARM64 主机可直接运行以下命令。安装器需要支持 `tarfile.data_filter` 的 Python 3，自动校验正式包并识别 `eth0` 的单个地址和默认路由。以 root 登录时去掉 `sudo`。
+在 ARM64 主机的 root 终端执行。脚本需要 Bash、wget、tar、sha256sum 和 flock，自动校验正式包并读取 eth0 的静态 IPv4 /24 和默认网关。
 
-```sh
-curl -fsSLO https://github.com/cytusc/tsui/releases/latest/download/tsui-install.pyz && sudo python3 -I tsui-install.pyz tsui
+```bash
+bash <(wget -qO- https://raw.githubusercontent.com/cytusc/tsui/main/install.sh) tsui
 ```
 
-安装成功后跳到下方 Web 控制面板步骤。若要手动提供网络配置，可按下面的步骤安装。
+安装成功后跳到下方 Web 控制面板步骤。`tsu status` 查看状态，`tsuictl upgrade` 向面板提交签名更新任务。已安装网关可在上面命令末尾加 `--manage` 补装 `tsuictl`。若要手动提供网络配置，可按下面的步骤安装。
 
 源码部署按根目录 README 构建 Rust 程序和 DNS 中继。目标机需要 setpriv、timeout、nobody 和 nogroup。
 

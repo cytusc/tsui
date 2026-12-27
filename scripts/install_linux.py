@@ -1,4 +1,4 @@
-"""Linux first installation entry point for the standalone TSUI release zipapp."""
+"""Linux installation and standalone service maintenance for the TSUI release zipapp."""
 import argparse
 import getpass
 import ipaddress
@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 
 from scripts.prepare_deploy import plan, prepare
+from scripts.upgrade_linux import maintain
 
 BIN = Path("/usr/local/bin")
 UNITS = Path("/etc/systemd/system")
@@ -174,19 +175,39 @@ def install(role, assets):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="首次安装 TSUI 网关、Yamabiko 客户端或 Tsubasa 服务端")
+    parser = argparse.ArgumentParser(description="安装 TSUI 网关，或安装、升级和回退独立客户端与服务端")
     parser.add_argument("role", choices=ROLES)
     parser.add_argument("--kernel", help="指定内核渠道或发行标签")
     parser.add_argument("--check", action="store_true", help="只查询发布包，不下载或安装")
+    parser.add_argument("--tsui", help="固定网关应用版本，例如 v0.2.11")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--upgrade", action="store_true", help="备份并升级运行中的独立服务")
+    action.add_argument("--rollback", action="store_true", help="离线恢复上次升级前的独立程序")
     args = parser.parse_args()
     try:
-        assets = plan(target(args.role, platform.machine()), kernel=args.kernel)
-        for repo, tag, name, _ in assets:
-            print(repo, tag, name, flush=True)
+        if (args.upgrade or args.rollback) and args.role == "tsui":
+            parser.error("TSUI 网关请使用面板的签名更新功能")
+        name = "tsubasa-tun" if args.role == "tsubasa" else "yamabiko"
+        if args.rollback:
+            if args.kernel or args.tsui or args.check:
+                parser.error("--rollback 不接受版本参数或 --check")
+            os.umask(0o077)
+            preflight(args.role)
+            maintain(name, None)
+            return
+        assets = plan(target(args.role, platform.machine()), tsui=args.tsui, kernel=args.kernel)
+        for repo, tag, archive_name, _ in assets:
+            print(repo, tag, archive_name, flush=True)
         if not args.check:
             os.umask(0o077)
-            install(args.role, assets)
+            if args.upgrade:
+                preflight(args.role)
+                with tempfile.TemporaryDirectory(prefix="tsui-upgrade-") as tmp:
+                    package, = download(assets, Path(tmp))
+                    maintain(name, package / name)
+            else:
+                install(args.role, assets)
     except subprocess.CalledProcessError as exc:
-        parser.exit(1, f"安装失败：{Path(exc.cmd[0]).name} 返回 {exc.returncode}，请检查系统依赖和配置。\n")
+        parser.exit(1, f"部署失败：{Path(exc.cmd[0]).name} 返回 {exc.returncode}，请检查系统依赖和配置。\n")
     except (OSError, ValueError, EOFError, RuntimeError, tarfile.TarError) as exc:
-        parser.exit(1, f"安装失败：{exc}\n")
+        parser.exit(1, f"部署失败：{exc}\n")

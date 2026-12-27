@@ -1,5 +1,12 @@
 # 变更记录
 
+## [0.2.11](https://github.com/cytusc/tsui/releases/tag/v0.2.11)
+
+- Linux 新增 [Bash 一键安装](https://github.com/cytusc/tsui/blob/v0.2.11/README.md#linux-一键安装)，支持 ARM64 网关及 AMD64、ARM64 独立客户端和服务端。直接下载、校验正式包，无需 Python。
+- 新增 `tsubasa`、`yamabikoctl` 和 `tsuictl` 管理命令。已有服务可用 `--manage` 补装命令。独立服务支持升级、启动失败恢复及离线回退，网关沿用面板签名更新。
+- 保留兼容安装器 `tsui-install.pyz`，增加独立服务升级、回退和网关版本选择。整理[使用指南](https://github.com/cytusc/tsui/blob/v0.2.11/docs/usage.md)、上游署名与许可说明。
+- 维护者可用三仓发布工具检查候选版本、提交绑定、归档摘要和更新清单签名。
+
 ## [0.2.10](https://github.com/cytusc/tsui/releases/tag/v0.2.10)
 
 - Windows x64 完整解压 ZIP 即可运行。支持 Yamabiko v313.05，TSUI 延用当前用户的托盘开机启动，不会自动安装 Yamabiko 系统服务。

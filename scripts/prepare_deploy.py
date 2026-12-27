@@ -39,6 +39,17 @@ def linux_kernel(arch, kernel, server):
     return repo, *release_asset(repo, version, name, PERF if custom else STABLE)
 
 
+def download_asset(repo, tag, name, expected, stage):
+    url = f"https://github.com/{repo}/releases/download/{tag}/{name}"
+    digest = hashlib.sha256()
+    with urllib.request.urlopen(url, timeout=120) as response, (stage / name).open("xb") as out:
+        while chunk := response.read(1024 * 1024):
+            digest.update(chunk)
+            out.write(chunk)
+    if digest.hexdigest() != expected:
+        raise ValueError(f"{name} SHA256 校验失败")
+
+
 def prepare(assets, dest):
     if dest.exists():
         raise FileExistsError(f"目录已存在，请使用新的输出目录：{dest}")
@@ -48,14 +59,7 @@ def prepare(assets, dest):
         stage.mkdir()
         sums = []
         for repo, tag, name, expected in assets:
-            url = f"https://github.com/{repo}/releases/download/{tag}/{name}"
-            digest = hashlib.sha256()
-            with urllib.request.urlopen(url, timeout=120) as response, (stage / name).open("xb") as out:
-                while chunk := response.read(1024 * 1024):
-                    digest.update(chunk)
-                    out.write(chunk)
-            if digest.hexdigest() != expected:
-                raise ValueError(f"{name} SHA256 校验失败")
+            download_asset(repo, tag, name, expected, stage)
             sums.append(f"{expected}  {name}\n")
         (stage / "SHA256SUMS").write_bytes("".join(sums).encode("ascii"))
         stage.rename(dest)
@@ -65,8 +69,8 @@ def main():
     parser = argparse.ArgumentParser(description="按部署目标下载并校验正式发布包，不安装或启动服务")
     parser.add_argument("target", choices=("windows-x64", "gateway-arm64", "client-amd64", "client-arm64",
                                            "server-amd64", "server-arm64"))
-    parser.add_argument("--tsui", help="固定 TSUI 标签，例如 v0.2.10")
-    parser.add_argument("--kernel", help="official、custom 或具体标签，例如 v313.05-perf.1")
+    parser.add_argument("--tsui", help="固定 TSUI 标签，例如 v0.2.11")
+    parser.add_argument("--kernel", help="official、custom 或具体标签，例如 v313.05-perf.3")
     parser.add_argument("--output", type=Path, help="输出到尚不存在的目录")
     parser.add_argument("--check", action="store_true", help="只检查线上版本、文件名和摘要，不下载归档")
     args = parser.parse_args()

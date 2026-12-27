@@ -2,6 +2,13 @@
 
 TSUI 的 main 是稳定线，dev 集成双渠道管理。客户端源码来自 cytusc/yamabiko，传输库和服务端来自 cytusc/tsubasa。保留两个 Fork 的 origin 指向上游，向 personal 推送。稳定版以通过验收的标签为准。
 
+| v313.05-perf.3 | 提交 |
+| --- | --- |
+| Yamabiko | `bea80e5add48412296c046a1b918d5d4aeb1f375` |
+| Tsubasa | `6b1b3acc7e55c21f630ffe2a5fc7682566240b46` |
+
+`perf.3` 沿用 `perf.2` 的传输实现，更新双端版本绑定、安装指南和上游署名。Linux 管理命令由 [TSUI 的 Bash 安装脚本](../install.sh) 提供，已有服务可用 `--manage` 补装。
+
 | v313.05-perf.2 | 提交 |
 | --- | --- |
 | Yamabiko | `4eebff006b1213b80e9218b4d82f22a7ee595bc2` |
@@ -23,7 +30,7 @@ Yamabiko 的 transport.lock 固定传输库完整提交。同步上游后检查 
 
 ## 安装与更新
 
-在设置页的内核管理中查看当前渠道。只有 Windows 托盘管理的内核和 Linux 受管网关允许切换。外部 Web 面板只读。托盘菜单只查询运行中内核所属的渠道。Windows 本地沿用 yamabiko.exe，Linux 沿用 /opt/tsu/yamabiko，不改节点与专用分流。新安装 Linux 网关仍需通过 YAMABIKO 提供客户端。
+在设置页的内核管理中查看当前渠道。只有 Windows 托盘管理的内核和 Linux 受管网关允许切换。外部 Web 面板只读。托盘菜单只查询运行中内核所属的渠道。Windows 本地沿用 `yamabiko.exe`，Linux 沿用 `/opt/tsu/yamabiko`，不改节点与专用分流。网关一键安装会自动下载并校验内核，手动部署时由 `YAMABIKO` 指定内核路径。
 
 官方来源为 AFK-in-RL/yamabiko，自编译来源为 cytusc/yamabiko。下载安装和检查更新时只选 GitHub 最新正式 Release，匹配当前操作系统、架构和发行版本。必须有 GitHub 提供的 SHA256，预发布、草稿和跨渠道标签均不参与自动选择。此校验不替代独立的发行者签名。
 
