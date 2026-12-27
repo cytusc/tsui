@@ -192,7 +192,11 @@ fn rollback_ops(record: &mut SwapRecord, path: &Path) -> String {
     let mut errors = Vec::new();
     for index in (0..record.ops.len()).rev() {
         let op = record.ops[index].clone();
-        if !op.moved_old && !op.placed_new {
+        // The executor may die between the backup rename and saving moved_old.
+        if !op.moved_old
+            && !op.placed_new
+            && (Path::new(&op.target).exists() || !Path::new(&op.backup).exists())
+        {
             continue;
         }
         let target = Path::new(&op.target);
@@ -686,7 +690,7 @@ pub(super) fn handoff(
 pub(super) fn startup_recover(ctx: &InstallContext) {
     #[cfg(windows)]
     {
-        let _ = ctx;
+        win::finish_interrupted_handoff(ctx);
     }
     #[cfg(target_os = "linux")]
     {
@@ -825,6 +829,9 @@ mod win {
     }
 
     fn set_run_once(command: &str) -> Result<(), String> {
+        if std::env::var_os("TSU_UPDATE_STATE").is_some() {
+            return Ok(());
+        }
         let key = wide(RUN_ONCE_KEY);
         let mut hkey: HKEY = std::ptr::null_mut();
         let result = unsafe {
@@ -866,6 +873,9 @@ mod win {
     }
 
     fn clear_run_once() {
+        if std::env::var_os("TSU_UPDATE_STATE").is_some() {
+            return;
+        }
         let key = wide(RUN_ONCE_KEY);
         let mut hkey: HKEY = std::ptr::null_mut();
         let result =
@@ -886,7 +896,20 @@ mod win {
         if !cwd.is_empty() {
             command.current_dir(cwd);
         }
-        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+        // Console detachment alone does not escape a kill-on-close job.
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+        match command
+            .creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB)
+            .spawn()
+        {
+            Ok(child) => return Ok(child),
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                append_error_log("宿主不允许脱离作业，沿用原进程组启动方式");
+            }
+            Err(err) => return Err(format!("无法启动 {}：{err}", exe.display())),
+        }
+        command.creation_flags(flags);
         command
             .spawn()
             .map_err(|err| format!("无法启动 {}：{err}", exe.display()))
@@ -1122,10 +1145,162 @@ mod win {
         }
     }
 
+    // A manual launch after both processes disappeared must not leave writes blocked.
+    // Only reconcile an untouched installation. Never swap files under a running panel.
+    pub(super) fn finish_interrupted_handoff(ctx: &InstallContext) {
+        let Some(task) = load_task_file() else { return };
+        if task.phase != super::super::PHASE_INSTALLING {
+            return;
+        }
+        let Ok(_lock) = recovery_lock() else { return };
+        let Ok(mut record) = read_record(&record_path()) else {
+            return;
+        };
+        if record.task_id != task.id
+            || record.phase != "prepared"
+            || record.from != super::super::current_version()
+            || record.port != ctx.port
+            || fs::canonicalize(&record.web_dir).ok().as_ref() != Some(&ctx.web_root)
+            || record.ops.iter().any(|op| op.moved_old || op.placed_new)
+            || !wait_pid_exit(record.pid, Duration::ZERO)
+        {
+            return;
+        }
+        let reason = "更新在替换前中断，当前仍运行原版本";
+        record.phase = PHASE_FAILED.into();
+        record.rollback = Some("ok".into());
+        record.error = Some(reason.into());
+        record.updated_at = now_secs();
+        if let Err(error) = write_record(&record) {
+            append_error_log(&error);
+            return;
+        }
+        if let Some(task) = super::super::update_task_record(&task.id, |t| {
+            t.phase = PHASE_FAILED.into();
+            t.error = record.error.clone();
+            t.rollback = record.rollback.clone();
+            t.stage = Some("准备切换".into());
+        }) {
+            save_task_file(&task);
+        }
+        clear_run_once();
+        append_error_log(reason);
+    }
+
+    fn recovery_lock() -> Result<fs::File, String> {
+        let lock = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(state_dir().join("recovery.lock"))
+            .map_err(|e| format!("无法打开更新恢复锁：{e}"))?;
+        lock.try_lock()
+            .map_err(|e| format!("无法取得更新恢复锁：{e}"))?;
+        Ok(lock)
+    }
+
+    // The watcher holds a real process handle, so PID reuse cannot signal a false exit.
+    fn watch(path: &Path, pid: u32) -> Result<(), String> {
+        use std::os::windows::io::FromRawHandle;
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        let _lock = recovery_lock()?;
+        let initial = read_record(path)?;
+        if initial.phase != "prepared" || pid == 0 {
+            return Err("更新任务已失效".into());
+        }
+        let raw = unsafe {
+            OpenProcess(
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            )
+        };
+        if raw.is_null() {
+            return Err(format!(
+                "无法监护执行器：{}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let handle = process.as_raw_handle();
+        append_error_log(&format!(
+            "任务 {} 监护已启动，执行器 PID {pid}",
+            initial.task_id
+        ));
+        fs::write(
+            Path::new(&initial.staging).join("executor.ready"),
+            pid.to_string(),
+        )
+        .map_err(|e| format!("无法通知旧面板：{e}"))?;
+        if unsafe { WaitForSingleObject(handle, u32::MAX) } != WAIT_OBJECT_0 {
+            return Err("等待更新执行器失败".into());
+        }
+        let mut code = 0;
+        unsafe { GetExitCodeProcess(handle, &mut code) };
+        let mut record = read_record(path)?;
+        if record.task_id != initial.task_id || matches!(record.phase.as_str(), "done" | "failed") {
+            return Ok(());
+        }
+        append_error_log(&format!(
+            "任务 {} 执行器在 {} 阶段退出，退出码 {code}",
+            record.task_id, record.phase
+        ));
+        // The old panel can cancel the handoff and terminate the executor deliberately.
+        if !wait_pid_exit(record.pid, Duration::from_secs(40)) {
+            return Ok(());
+        }
+        record = read_record(path)?;
+        if record.task_id != initial.task_id
+            || load_task_file()
+                .is_some_and(|t| t.id != record.task_id || !super::super::task_active(&t.phase))
+        {
+            return Ok(());
+        }
+        if matches!(record.phase.as_str(), "prepared" | "swapping" | "verifying") {
+            // The new panel can still be starting when its executor exits.
+            recover(path, Duration::from_secs(30))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn run_executor(path: &Path) -> Result<(), String> {
         let mut record = read_record(path)?;
+        if let Some(arg) = std::env::args().nth(3) {
+            let pid = arg
+                .strip_prefix("--watch=")
+                .and_then(|s| s.parse().ok())
+                .ok_or("无效的执行器 PID")?;
+            return watch(path, pid);
+        }
+        if record.phase != "prepared" {
+            return Err("仅可执行准备就绪的更新任务".into());
+        }
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let pid = std::process::id().to_string();
+        let mut watcher = spawn_detached(
+            &exe,
+            &[
+                "update-executor".into(),
+                command_path(path),
+                format!("--watch={pid}"),
+            ],
+            &record.state_dir,
+        )?;
         let ready = Path::new(&record.staging).join("executor.ready");
-        let _ = fs::write(&ready, b"ok");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while fs::read_to_string(&ready).ok().as_ref() != Some(&pid) {
+            if watcher.try_wait().map_err(|e| e.to_string())?.is_some() {
+                return Err("更新监护进程提前退出".into());
+            }
+            if Instant::now() >= deadline {
+                let _ = watcher.kill();
+                let _ = watcher.wait();
+                return Err("更新监护进程未就绪".into());
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
         if !wait_pid_exit(record.pid, Duration::from_secs(40)) {
             // 旧面板未退出，未开始替换：保留原进程继续运行，不能重复拉起托盘。
             let reason = "旧版 TSUI 未在预期时间内退出，未开始替换".to_owned();
@@ -1139,6 +1314,12 @@ mod win {
             clear_run_once();
             return Ok(());
         }
+        let latest = read_record(path)?;
+        if latest.task_id != record.task_id || latest.phase != "prepared" {
+            return Err("更新交接记录已变化".into());
+        }
+        record = latest;
+        append_error_log(&format!("任务 {} 旧面板已退出，开始替换", record.task_id));
         record.phase = "swapping".into();
         record.updated_at = now_secs();
         write_record(&record)?;
@@ -1149,6 +1330,7 @@ mod win {
         record.phase = "verifying".into();
         record.updated_at = now_secs();
         write_record(&record)?;
+        append_error_log(&format!("任务 {} 替换完成，开始重启验证", record.task_id));
         write_task_result(
             &record,
             "restarting",
@@ -1172,6 +1354,11 @@ mod win {
     }
 
     pub(super) fn recover_entry(path: &Path) -> Result<(), String> {
+        let _lock = recovery_lock()?;
+        recover(path, Duration::from_secs(5))
+    }
+
+    fn recover(path: &Path, startup_grace: Duration) -> Result<(), String> {
         let mut record = match read_record(path) {
             Ok(record) => record,
             Err(err) => {
@@ -1183,11 +1370,31 @@ mod win {
             clear_run_once();
             return Ok(());
         }
-        let _ = wait_pid_exit(record.pid, Duration::from_secs(15));
+        if !wait_pid_exit(record.pid, Duration::from_secs(15)) {
+            return Err("原面板仍在运行，暂不回滚".into());
+        }
+        // A running executable cannot be rolled back in place. Rolling back just
+        // the web directory would leave the new process serving the old UI.
+        if record.phase == "verifying" {
+            if verify_panel(&record, &record.to, startup_grace).is_ok() {
+                finish_success(&mut record, path);
+                return Ok(());
+            }
+            if panel_reports(&health_agent(), record.port, &record.to) {
+                let reason = "新版面板仍在运行，但健康检查未通过。请检查内核并重新登录系统以恢复。";
+                write_task_result(&record, PHASE_FAILED, Some("启动验证"), Some(reason), None);
+                append_error_log(reason);
+                return Ok(());
+            }
+        }
         let rollback = rollback_ops(&mut record, path);
         record.rollback = Some(rollback.clone());
         if record.error.is_none() {
-            record.error = Some("升级过程被中断，已恢复旧版".into());
+            record.error = Some(if rollback == "ok" {
+                "更新中断，已恢复原版本文件".into()
+            } else {
+                format!("更新中断，回滚未完成：{rollback}")
+            });
         }
         record.phase = PHASE_FAILED.into();
         record.updated_at = now_secs();

@@ -41,12 +41,15 @@ interface CapsuleInfo {
   tone: 'primary' | 'danger'
 }
 
-function capsuleInfo(s: UpdateSnapshot | null, reconnecting: boolean): CapsuleInfo | null {
+function capsuleInfo(s: UpdateSnapshot | null, reconnecting: boolean, timedOut: boolean): CapsuleInfo | null {
   const task = s?.task
   if (!s || !task) {
     return s?.candidate ? candidateCapsule(s) : null
   }
   if (isActivePhase(task.phase)) {
+    if (timedOut) {
+      return { text: '重连超时', title: '暂时无法确认更新结果，点击查看恢复方法', icon: AlertTriangle, tone: 'danger' }
+    }
     if (reconnecting || task.phase === 'restarting') {
       return {
         text: '重连中',
@@ -95,8 +98,8 @@ function candidateCapsule(s: UpdateSnapshot): CapsuleInfo {
 
 /** 顶栏「项目更新」胶囊：下载进度 / 校验 / 安装 / 重连 / 失败 / 有新版本。 */
 export function UpdateCapsule() {
-  const { snapshot, reconnecting, openUpdate } = useUpdate()
-  const info = capsuleInfo(snapshot, reconnecting)
+  const { snapshot, reconnecting, longDisconnected, openUpdate } = useUpdate()
+  const info = capsuleInfo(snapshot, reconnecting, longDisconnected)
   if (!info) return null
   const Icon = info.icon
   return (
@@ -293,21 +296,23 @@ function VersionPanel({ clock }: { clock: number }) {
 }
 
 function TaskProgress({ task }: { task: UpdateTask }) {
-  const { reconnecting, longDisconnected, disconnectedFor, refresh } = useUpdate()
+  const { snapshot, reconnecting, longDisconnected, disconnectedFor, refresh } = useUpdate()
   const percent = task.total > 0 ? Math.min(100, Math.floor((task.downloaded / task.total) * 100)) : null
   const busy = reconnecting || task.phase === 'verifying' || task.phase === 'installing' || task.phase === 'restarting'
-  const title = reconnecting
-    ? '正在重启并验证新版'
-    : task.phase === 'downloading'
-      ? task.stage || '正在下载安装包'
-      : phaseText(task.phase)
+  const title = longDisconnected
+    ? '面板重连超时'
+    : reconnecting
+      ? '正在重启并验证新版'
+      : task.phase === 'downloading'
+        ? task.stage || '正在下载安装包'
+        : phaseText(task.phase)
   return (
     <div className="space-y-2 rounded-xl border border-line-2 bg-card-2 p-3">
       <div className="flex items-center gap-2 text-[12.5px] font-medium">
-        {busy && <LoaderCircle className="size-3.5 shrink-0 animate-spin text-primary" />}
+        {busy && !longDisconnected && <LoaderCircle className="size-3.5 shrink-0 animate-spin text-primary" />}
         <span className="min-w-0">{title}</span>
         <span className="ml-auto shrink-0 text-[11.5px] font-normal text-muted-foreground">
-          {reconnecting ? '重连中' : phaseText(task.phase)}
+          {longDisconnected ? '等待手动重连' : reconnecting ? '重连中' : phaseText(task.phase)}
         </span>
       </div>
       {task.phase === 'downloading' && !reconnecting && (
@@ -334,17 +339,21 @@ function TaskProgress({ task }: { task: UpdateTask }) {
       {(reconnecting || task.phase === 'installing' || task.phase === 'restarting') && (
         <>
           <p className="text-[11.5px] leading-relaxed text-muted-foreground">
-            {reconnecting
-              ? '面板正在重启，等待重新连接。任务由后台执行器继续，请保持本页打开。'
-              : task.phase === 'restarting'
-                ? '新版本已启动，正在验证接口、首页与关键资源。'
-                : '正在替换程序与 Web 资源，随后自动重启面板。'}
+            {longDisconnected
+              ? snapshot?.platform === 'windows-x64'
+                ? '暂时无法确认升级结果。请先点击“立即重连”。若托盘和更新执行器均已退出，请从原安装目录启动 tsubasa-tui.exe。不要重复安装或删除更新目录。'
+                : '暂时无法确认升级结果。请先点击“立即重连”，仍无法连接时请检查设备上的面板服务。'
+              : reconnecting
+                ? '正在等待面板恢复连接，后台任务独立运行。'
+                : task.phase === 'restarting'
+                  ? '新版本已启动，正在验证接口、首页与关键资源。'
+                  : '正在替换程序与 Web 资源，随后自动重启面板。'}
           </p>
           {reconnecting && (
             <div className="flex flex-wrap items-center gap-2">
               <span className={cn('text-[11.5px]', longDisconnected ? 'text-amber' : 'text-muted-foreground')}>
                 {longDisconnected
-                  ? `暂时无法连接，正在重试（已等待 ${formatDuration(disconnectedFor)}）`
+                  ? `已等待 ${formatDuration(disconnectedFor)}，自动重试已暂停`
                   : '正在重新连接面板…'}
               </span>
               {longDisconnected && (

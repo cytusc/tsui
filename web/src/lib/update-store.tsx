@@ -137,11 +137,16 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
     void load()
   }, [load])
 
+  const reconnecting = Boolean(snapshot && api.isActivePhase(snapshot.task?.phase) && !connected)
+  const disconnectedFor = reconnecting && disconnectedAt ? Math.max(0, now - disconnectedAt) : 0
+  const longDisconnected = disconnectedFor >= LONG_DISCONNECT_MS
+
   useEffect(() => {
     if (!loaded || document.hidden) return
     const active = api.isActivePhase(snapshot?.task?.phase)
     let delay: number
     if (active) {
+      if (longDisconnected) return
       delay = connected
         ? TASK_POLL_MS
         : RECONNECT_DELAYS[Math.min(Math.max(attempt - 1, 0), RECONNECT_DELAYS.length - 1)]
@@ -154,7 +159,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
       if (!document.hidden) void load()
     }, delay)
     return () => window.clearTimeout(timer)
-  }, [snapshot, connected, attempt, loaded, scheduleKey, load])
+  }, [snapshot, connected, attempt, loaded, scheduleKey, load, longDisconnected])
 
   // 恢复前台或重新聚焦时补读缓存
   useEffect(() => {
@@ -173,16 +178,16 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
     }
   }, [load])
 
-  const reconnecting = Boolean(snapshot && api.isActivePhase(snapshot.task?.phase) && !connected)
   useEffect(() => {
-    if (!reconnecting) return
+    if (!reconnecting || longDisconnected) return
     setNow(Date.now())
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
-  }, [reconnecting])
+  }, [reconnecting, longDisconnected])
 
   const refresh = useCallback(async () => {
     setAttempt(0)
+    setDisconnectedAt(null)
     await load(true)
   }, [load])
 
@@ -265,8 +270,6 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
     [load],
   )
 
-  const disconnectedFor = reconnecting && disconnectedAt ? Math.max(0, now - disconnectedAt) : 0
-  const longDisconnected = disconnectedFor >= LONG_DISCONNECT_MS
 
   const value = useMemo<UpdateStore>(
     () => ({

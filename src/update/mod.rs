@@ -528,7 +528,7 @@ fn sync_task_from_disk() {
     }
 }
 
-/// 记录面板上下文并在 Linux 上处理上次中断的切换事务。
+/// 记录面板上下文并核对上次中断的更新任务。
 pub fn configure(ctx: InstallContext) {
     let engine = engine();
     *engine.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx.clone());

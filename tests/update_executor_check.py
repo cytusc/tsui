@@ -112,11 +112,11 @@ def get_version(port: int) -> str | None:
 
 def kill_port(port: int) -> None:
     out = subprocess.run(
-        ["netstat", "-ano", "-p", "tcp"], capture_output=True, text=True, check=False
+        ["netstat", "-ano", "-p", "tcp"], capture_output=True, text=True, errors="replace", check=False
     ).stdout
     marker = f"127.0.0.1:{port}"
     for line in out.splitlines():
-        if marker in line and "LISTENING" in line:
+        if marker in line.split() and "LISTENING" in line:
             pid = line.split()[-1]
             if pid.isdigit() and pid != "0":
                 subprocess.run(
@@ -414,6 +414,115 @@ def scenario_stale_flags(base: Path, exe: Path, stub: Path, from_ver: str, to_ve
     print("PASS 5 备份已还原但记录标志残留：恢复入口不误报缺少备份")
 
 
+def scenario_executor_exit(base: Path, exe: Path, stub: Path, from_ver: str, to_ver: str) -> None:
+    port = free_port()
+    sb = Sandbox(base, exe, stub, "executor-exit", from_ver, to_ver, port)
+    sb.stage_new()
+    record = sb.base_record("prepared", ["web", str(sb.web), str(port)], sb.ops())
+    env = dict(os.environ, TSU_UPDATE_STATE=str(sb.state))
+    # Hold the executor between ready and swap until the simulated panel exits.
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]) as old:
+        record["pid"] = old.pid
+        write_json(sb.record_path, record)
+        try:
+            with subprocess.Popen(
+                [str(exe), "update-executor", str(sb.record_path)],
+                cwd=sb.root, env=env, stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            ) as worker:
+                try:
+                    deadline = time.monotonic() + 12
+                    while not (sb.staging / "executor.ready").exists():
+                        check(worker.poll() is None and time.monotonic() < deadline, "执行器未就绪")
+                        time.sleep(0.05)
+                finally:
+                    worker.kill()
+                worker.wait(timeout=5)
+        finally:
+            old.kill()
+    try:
+        check(wait_listening(port, 12), "执行器退出后旧面板未恢复")
+        check(get_version(port) == from_ver, "恢复版本错误")
+        sb.assert_old_files()
+        task = read_json(sb.state / "task.json")
+        check(task["phase"] == "failed" and task["rollback"] == "ok", "中断任务未收尾")
+        for path, content in sb.untouched.items():
+            check(path.read_bytes() == content, f"非升级目标被改动：{path}")
+    finally:
+        kill_port(port)
+    print("PASS 6 已就绪的执行器异常退出：自动恢复旧面板并结束任务")
+
+
+
+def scenario_live_recovery(base: Path, exe: Path, stub: Path, from_ver: str, to_ver: str) -> None:
+    port = free_port()
+    sb = Sandbox(base, exe, stub, "live-recovery", from_ver, to_ver, port)
+    sb.stage_new()
+    ops = sb.ops()
+    for op in ops:
+        target = Path(op["target"])
+        target.rename(op["backup"])
+        Path(op["staged"]).rename(target)
+        op["moved_old"] = op["placed_new"] = True
+    record = sb.base_record("verifying", [str(port), to_ver], ops)
+    with subprocess.Popen([str(sb.install / "tsubasa-tui.exe"), str(port), to_ver]) as panel:
+        try:
+            check(wait_listening(port), "新版面板未启动")
+            sb.run("update-recover", record)
+            check(read_json(sb.record_path)["phase"] == "done", "健康的新版未完成验证")
+            check(panel.poll() is None, "恢复错误地停止了新版")
+            sb.assert_new_files()
+        finally:
+            panel.kill()
+    print("PASS 9 验证中断但新版健康：保留新版并完成任务")
+
+
+
+def scenario_interrupted_rename(base: Path, exe: Path, stub: Path, from_ver: str, to_ver: str) -> None:
+    port = free_port()
+    sb = Sandbox(base, exe, stub, "rename-gap", from_ver, to_ver, port)
+    sb.stage_new()
+    ops = sb.ops()
+    # Simulate termination inside apply_swap before moved_old was persisted.
+    Path(ops[0]["target"]).rename(ops[0]["backup"])
+    record = sb.base_record("swapping", ["web", str(sb.web), str(port)], ops)
+    try:
+        sb.run("update-recover", record)
+        sb.assert_old_files()
+        check(get_version(port) == from_ver, "备份改名后未恢复原面板")
+    finally:
+        kill_port(port)
+    print("PASS 8 备份刚改名即中断：日志标志缺失时仍可还原")
+
+
+
+def scenario_manual_restart(base: Path, exe: Path, stub: Path, from_ver: str, to_ver: str) -> None:
+    port = free_port()
+    sb = Sandbox(base, exe, stub, "manual-restart", from_ver, to_ver, port)
+    record = sb.base_record("prepared", [], sb.ops())
+    write_json(sb.record_path, record)
+    write_json(sb.state / "task.json", {
+        "id": sb.task_id, "from": from_ver, "to": to_ver, "phase": "installing",
+        "downloaded": 1, "total": 1, "started_at": 1, "updated_at": 1,
+    })
+    with subprocess.Popen(
+        [str(sb.install / "tsubasa-tui.exe"), "web", str(sb.web), str(port)],
+        cwd=sb.root, env=dict(os.environ, TSU_UPDATE_STATE=str(sb.state)),
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    ) as panel:
+        try:
+            check(wait_listening(port), "手动启动面板失败")
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/update", timeout=5) as response:
+                task = json.load(response)["task"]
+            check(task["phase"] == "failed" and task["rollback"] == "ok", "面板仍停留在安装阶段")
+            check(read_json(sb.record_path)["phase"] == "failed", "中断状态未持久化")
+            sb.assert_old_files()
+        finally:
+            panel.kill()
+    print("PASS 7 手动重启：关闭遗留的准备切换任务")
+
+
+
 def main() -> int:
     if os.name != "nt":
         print("此脚本仅用于 Windows 本地验证")
@@ -449,6 +558,10 @@ def main() -> int:
         scenario_bad_new_exe(base, exe, stub, from_ver, to_ver)
         scenario_interrupted_recovery(base, exe, stub, from_ver, to_ver)
         scenario_stale_flags(base, exe, stub, from_ver, to_ver)
+        scenario_executor_exit(base, exe, stub, from_ver, to_ver)
+        scenario_manual_restart(base, exe, stub, from_ver, to_ver)
+        scenario_interrupted_rename(base, exe, stub, from_ver, to_ver)
+        scenario_live_recovery(base, exe, stub, from_ver, to_ver)
         print("全部 Windows 执行器本地验证通过")
         return 0
     finally:
