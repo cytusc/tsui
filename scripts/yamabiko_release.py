@@ -1,4 +1,4 @@
-"""Resolve the Windows kernel archive for the TSUI release packager."""
+"""Resolve GitHub release archives for packaging and deployment."""
 import json
 import os
 import re
@@ -7,14 +7,15 @@ import urllib.request
 REPO = "AFK-in-RL/yamabiko"
 STABLE = r"v[0-9]+\.[0-9]+(?:\.[0-9]+)?"
 SHA256 = r"[0-9a-f]{64}"
+WINDOWS_ARCHIVE = "yamabiko-{version}-windows-amd64.zip"
 
 
-def resolve(release, requested=None):
+def resolve(release, requested=None, *, pattern=STABLE, filename=WINDOWS_ARCHIVE):
     tag = release["tag_name"]
-    if (release["draft"] or release["prerelease"] or not re.fullmatch(STABLE, tag)
-            or (requested and requested != tag)):
-        raise ValueError(f"not the requested stable Yamabiko release: {tag}")
-    name = f"yamabiko-{tag[1:]}-windows-amd64.zip"
+    if (release["draft"] is not False or release["prerelease"] is not False
+            or not re.fullmatch(pattern, tag) or (requested and requested != tag)):
+        raise ValueError(f"not the requested release: {tag}")
+    name = filename.format(tag=tag, version=tag[1:])
     assets = [a for a in release["assets"] if a["name"] == name]
     if len(assets) != 1:
         raise ValueError(f"expected one {name} in {tag}")
@@ -22,6 +23,20 @@ def resolve(release, requested=None):
     if not re.fullmatch(f"sha256:{SHA256}", digest):
         raise ValueError(f"missing or invalid GitHub SHA256 for {name}")
     return tag, digest[7:]
+
+
+def release_asset(repo, version, filename, pattern=STABLE):
+    if version is not None and not re.fullmatch(pattern, version):
+        raise ValueError(f"invalid version for {repo}: {version}")
+    endpoint = f"tags/{version}" if version else "latest"
+    url = f"https://api.github.com/repos/{repo}/releases/{endpoint}"
+    try:
+        with urllib.request.urlopen(url, timeout=30) as response:
+            release = json.load(response)
+        tag, digest = resolve(release, version, pattern=pattern, filename=filename)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f"Cannot resolve release at {url}: {exc}") from exc
+    return tag, filename.format(tag=tag, version=tag[1:]), digest
 
 
 def kernel(env):
@@ -32,19 +47,14 @@ def kernel(env):
                 and re.fullmatch(SHA256, expected)):
             raise ValueError("YAMABIKO_ZIP requires YAMABIKO_VERSION and YAMABIKO_SHA256")
         return version, expected
-    if version is not None and not re.fullmatch(STABLE, version):
-        raise ValueError("expected a stable YAMABIKO_VERSION such as v312.25")
-    endpoint = f"tags/{version}" if version else "latest"
-    url = f"https://api.github.com/repos/{REPO}/releases/{endpoint}"
-    try:
-        with urllib.request.urlopen(url, timeout=30) as response:
-            tag, digest = resolve(json.load(response), version)
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise SystemExit(f"Cannot resolve Yamabiko release at {url}: {exc}") from exc
+    tag, _, digest = release_asset(REPO, version, WINDOWS_ARCHIVE)
     if expected and expected != digest:
         raise ValueError(f"YAMABIKO_SHA256 disagrees with GitHub for {tag}")
     return tag, digest
 
 
 if __name__ == "__main__":
-    print(*kernel(os.environ))
+    try:
+        print(*kernel(os.environ))
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc

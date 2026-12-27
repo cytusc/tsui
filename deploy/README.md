@@ -22,9 +22,17 @@ Yamabiko v310.34 会保存新增节点，但运行中的分流出口表仍需重
 
 需要 root、systemd、iproute2、iptables、nftables、curl 和 TUN。保留 `tsu-gw`、`tsu-wan`、`tsu-lan`、`198.18.98.0/29`、策略优先级和表号 `19349`、标记 `0x19349001`、nft 表 `ip tsu_gateway` 供本服务独占。`172.29.239.2/32` 仅用于专用测试终端。单独的 network namespace 不提供文件系统隔离。
 
+ARM64 主机可直接运行以下命令。安装器需要支持 `tarfile.data_filter` 的 Python 3，自动校验正式包并识别 `eth0` 的单个地址和默认路由。以 root 登录时去掉 `sudo`。
+
+```sh
+curl -fsSLO https://github.com/cytusc/tsui/releases/latest/download/tsui-install.pyz && sudo python3 -I tsui-install.pyz tsui
+```
+
+安装成功后跳到下方 Web 控制面板步骤。若要手动提供网络配置，可按下面的步骤安装。
+
 源码部署按根目录 README 构建 Rust 程序和 DNS 中继。目标机需要 setpriv、timeout、nobody 和 nogroup。
 
-使用发布包时直接在解压目录安装，先按实际环境编辑 `network.toml`。从源码手动部署时，复制 deploy 下的 gateway、tsu、install.sh、systemd unit，以及 configs/network.toml.example 和构建好的 tsu-linux-arm64、tsu-dns 到同一目录。指定自行获取的官方 Yamabiko 二进制。
+使用发布包时直接在解压目录安装，先按实际环境编辑 `network.toml`。从源码手动部署时，复制 deploy 下的 gateway、tsu、install.sh、systemd unit，以及 configs/network.toml.example 和构建好的 tsu-linux-arm64、tsu-dns 到同一目录。解压同架构的 Yamabiko Linux ARM64 归档，将下方路径替换为解压出的 `yamabiko` 可执行文件。`install.sh` 仅用于首次安装，已有网关请参照下文的升级步骤。
 
 ```sh
 YAMABIKO=/absolute/path/to/yamabiko bash install.sh

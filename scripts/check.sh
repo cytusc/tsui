@@ -6,7 +6,7 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked
 python3 -B tests/web_check.py target/debug/tsubasa-tui
-python3 -B -m unittest discover -s tests -p test_yamabiko_release.py
+python3 -B -m unittest discover -s tests -p 'test_*.py'
 cargo check --locked --manifest-path xtask/Cargo.toml --all-targets
 for script in scripts/*.sh tests/*.sh deploy/tsu deploy/gateway deploy/install.sh; do
     bash -n "$script"

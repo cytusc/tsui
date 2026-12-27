@@ -36,6 +36,7 @@ TSUI 的 Windows 发布包是一个解压即用的独立目录：包含 TSUI 本
 - **重启内核**：停止当前内核并按磁盘上的最新配置重新启动；修改 `yamabiko.toml` 或订阅后使用。
 - **检查内核更新**：查询 [AFK-in-RL/yamabiko](https://github.com/AFK-in-RL/yamabiko/releases) 的最新发布，发现有比 `yamabiko.version` 更新的版本时，确认后下载 `windows-amd64` 归档，停止内核、用新文件替换程序目录中的 `yamabiko.exe`、写入新的 `yamabiko.version`，并在原先内核在线时自动重启。下载和替换期间需要可写程序目录，并保持网络畅通。
 - **开机启动**：在当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 中设置或取消 `TSUI` 自启动项，不修改系统级启动项。
+  Yamabiko v313.05 另提供独立的 Windows 系统服务，使用单独的配置目录。使用 TSUI 托盘管理内核时，请只启用 TSUI 的开机启动，避免两个实例同时接管本机网络。TSUI 不会注册或移除该系统服务。
 - **退出**：关闭托盘与 TSUI 的 Web 服务；由 TSUI 启动的 yamabiko 内核会一并停止，事先手动启动的内核保持运行。
 
 通过 `--yamabiko` / `--config` 参数或 `YAMABIKO_CORE` / `YAMABIKO_CONFIG` 环境变量可指定其他文件。默认使用 `tsubasa-tui.exe` 同目录的文件。`wintun.dll` 必须与 `yamabiko.exe` 位于同一目录，TUN 模式才能启动。

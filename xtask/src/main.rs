@@ -392,10 +392,10 @@ fn manifest() -> Result {
     let version = cfg["package"]["version"]
         .as_str()
         .ok_or("missing version")?;
-    let tag = env::var("GITHUB_REF_NAME")
-        .ok()
-        .filter(|s| s.starts_with('v') && s.len() > 1)
-        .unwrap_or_else(|| format!("v{version}"));
+    let tag = format!("v{version}");
+    if env::var("GITHUB_REF_TYPE").as_deref() == Ok("tag") && env::var("GITHUB_REF_NAME")? != tag {
+        return Err(format!("release tag must match Cargo.toml: {tag}").into());
+    }
     let min_version = env::var("TSUI_UPDATE_MIN_VERSION")
         .ok()
         .map(|s| s.trim().trim_start_matches('v').to_string())

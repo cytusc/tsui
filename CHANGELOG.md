@@ -1,5 +1,12 @@
 # 变更记录
 
+## [0.2.10](https://github.com/cytusc/tsui/releases/tag/v0.2.10)
+
+- Windows x64 完整解压 ZIP 即可运行。支持 Yamabiko v313.05，TSUI 延用当前用户的托盘开机启动，不会自动安装 Yamabiko 系统服务。
+- Linux 新增一键安装器 `tsui-install.pyz`，可按角色安装 ARM64 网关、Yamabiko 客户端或 Tsubasa 服务端。详见[安装命令](https://github.com/cytusc/tsui/blob/v0.2.10/README.md#linux-一键安装)。
+- 修复取消管理员授权时可能提前改写 TUN 配置的问题。托盘会提示配置读取异常或后台任务创建失败，避免操作一直停在忙碌状态。
+- 应用内升级保留现有内核与配置。需要切换到自编译版 `v313.05-perf.1` 时，请在设置页选择对应渠道并检查更新。
+
 ## [0.2.9](https://github.com/cytusc/tsui/releases/tag/v0.2.9)
 
 - Windows 新安装包默认内置打包时最新的 Yamabiko 官方稳定版，打包时校验 GitHub 发布的 SHA256。

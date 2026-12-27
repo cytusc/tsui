@@ -10,11 +10,39 @@ TSUI 独立发布，交互参考 [Bowel](https://github.com/21stware/bowel)。Wi
 
 ## 快速开始
 
-Windows x64 解压发布 ZIP 后直接双击 `tsubasa-tui.exe`：程序进入系统托盘并准备 Web 控制面板，配置中已有节点或订阅时启动同目录的 yamabiko 内核；左键单击托盘图标打开 Web 控制面板，右键菜单可切换 TUN、重启内核、检查上游内核更新与设置开机启动。首次启动缺少 `yamabiko.toml` 时会生成不含节点与订阅的基础配置，内核保持离线；在面板「订阅」页添加 `tsubasa://` 节点或订阅地址后点击「启动内核」即可生效。详细步骤与命令行入口见 [Windows 安装指南](deploy/README.windows.md)。以下为 Linux 网关安装步骤。
+### Windows x64
 
-1. 从 Releases 下载 Linux ARM64 发布包和 SHA256SUMS，执行 `sha256sum -c SHA256SUMS`。
-2. 解压并复制 `network.toml.example` 为 `network.toml`。下文中的网段和地址仅为示例。
-3. 按 [安装说明](deploy/README.md) 配置内核与节点。首次安装默认不接管终端，开机启动也默认关闭。
+1. 打开 [TSUI 最新正式版](https://github.com/cytusc/tsui/releases/latest)，下载附件 `tsui-v版本号-windows-x64.zip` 并完整解压。
+2. 双击 `tsubasa-tui.exe`，单击托盘图标打开面板。
+3. 在「订阅」页添加节点或订阅地址并启动内核。详见 [Windows 安装指南](deploy/README.windows.md)。
+
+### Linux 一键安装
+
+按设备角色选择一条命令。无需克隆仓库或编译源码。需要 systemd、TUN、curl 和支持安全解包的 Python 3。以 root 登录时可去掉 `sudo`。请在可写的空目录执行，使用包含 `tsui-install.pyz` 的 TSUI 正式版。
+
+**TSUI 网关 · ARM64**　单臂网关需在 `eth0` 上配置唯一静态私网 IPv4 地址、`/24` 掩码和默认路由。安装器自动获取官方 Yamabiko，读取地址并生成配置。
+
+```sh
+curl -fsSLO https://github.com/cytusc/tsui/releases/latest/download/tsui-install.pyz && sudo python3 -I tsui-install.pyz tsui
+```
+
+在网关本机打开 <http://127.0.0.1:8787> 添加节点。默认不接管局域网终端。其他网络环境和依赖说明见 [Linux 网关安装指南](deploy/README.md)。
+
+**Tsubasa 服务端 · AMD64 / ARM64**　为 Yamabiko 提供服务。按提示输入客户端能访问的域名或 IP，安装器生成随机密钥，启动 `tsubasa-tun` 并设为开机启动。默认使用 UDP 15300，服务会启用转发和 NAT。请自行确认端口及防火墙策略。
+
+```sh
+curl -fsSLO https://github.com/cytusc/tsui/releases/latest/download/tsui-install.pyz && sudo python3 -I tsui-install.pyz tsubasa
+```
+
+管理员可用 `sudo cat /etc/tsubasa/node.txt` 查看节点链接。链接含密钥，请勿粘贴到公开日志。
+
+**独立 Yamabiko 客户端 · AMD64 / ARM64**　不需要 TSUI 网关时使用。按提示粘贴节点或订阅，输入不回显。安装器启动网卡模式并设置开机启动，可能改变当前网络路由。
+
+```sh
+curl -fsSLO https://github.com/cytusc/tsui/releases/latest/download/tsui-install.pyz && sudo python3 -I tsui-install.pyz yamabiko
+```
+
+独立客户端和服务端默认使用自编译正式版。三条命令均只用于首次安装，已有文件不会覆盖。添加 `--check` 可仅查看将要下载的版本。固定版本、离线准备和升级回退见[部署与发布指南](docs/deployment.md)。
 
 ## 目录
 

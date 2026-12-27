@@ -57,8 +57,11 @@ jobs:
         run: bash scripts/check.sh
       - name: Build Linux ARM64
         run: bash scripts/package.sh
-      - name: Verify archive digest
-        run: cd dist && sha256sum -c SHA256SUMS
+      - name: Build Linux installer and verify archives
+        run: |
+          bash scripts/package-installer.sh
+          cd dist
+          sha256sum -c SHA256SUMS tsui-install.pyz.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: tsui-linux-arm64
@@ -66,6 +69,8 @@ jobs:
             dist/*-linux-arm64.tar.gz
             dist/*-linux-arm64.tar.gz.sha256
             dist/SHA256SUMS
+            dist/tsui-install.pyz
+            dist/tsui-install.pyz.sha256
           if-no-files-found: error
 
   windows:
@@ -142,6 +147,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: >-
-          gh release create "$GITHUB_REF_NAME" --verify-tag
-          --notes-file "$RUNNER_TEMP/release-notes.md" dist/*
+        run: |
+          cd dist
+          win="tsui-$GITHUB_REF_NAME-windows-x64.zip"
+          arm="tsui-$GITHUB_REF_NAME-linux-arm64.tar.gz"
+          sha256sum -c "$win.sha256" "$arm.sha256" SHA256SUMS
+          sha256sum -c tsui-install.pyz.sha256
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
+            "$win" "$win.sha256" "$arm" "$arm.sha256" \
+            tsui-install.pyz tsui-install.pyz.sha256 \
+            SHA256SUMS update.json update.json.sig

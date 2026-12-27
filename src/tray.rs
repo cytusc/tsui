@@ -720,33 +720,38 @@ fn finish_kernel_action(shared: &Shared, result: Result<(), String>, quiet_cance
     }
 }
 
-fn auto_start(shared: &'static Shared) {
+fn spawn_kernel_action(
+    shared: &'static Shared,
+    name: &str,
+    quiet_cancel: bool,
+    action: impl FnOnce() -> Result<(), String> + Send + 'static,
+) {
     if shared.busy.swap(true, Ordering::SeqCst) {
         return;
     }
-    let _ = thread::Builder::new()
-        .name("tsui-autostart".into())
-        .spawn(move || {
-            let resume = crate::update::take_kernel_resume();
-            let ready = shared
-                .config
-                .as_ref()
-                .and_then(|path| fs::read_to_string(path).ok())
-                .and_then(|raw| config::has_endpoints(&raw).ok())
-                .unwrap_or(false);
-            let result = if kernel_fields(&shared.base).is_some() {
-                Ok(())
-            } else if resume == Some(false) {
-                // 升级前受管内核处于离线状态：保持离线，不自动恢复。
-                Ok(())
-            } else if !ready {
-                // 基础配置不含节点/订阅：等待用户在 Web 面板添加后再手动重启内核。
-                Ok(())
-            } else {
-                start_kernel(shared, false)
-            };
-            finish_kernel_action(shared, result, true);
-        });
+    if let Err(err) = thread::Builder::new()
+        .name(name.into())
+        .spawn(move || finish_kernel_action(shared, action(), quiet_cancel))
+    {
+        shared.busy.store(false, Ordering::SeqCst);
+        message_box(&format!("无法创建内核操作线程：{err}"), MB_ICONWARNING);
+    }
+}
+
+fn auto_start(shared: &'static Shared) {
+    spawn_kernel_action(shared, "tsui-autostart", true, move || {
+        let resume = crate::update::take_kernel_resume();
+        // 升级前离线或已有内核时，无需读取本地配置。
+        if resume == Some(false) || kernel_fields(&shared.base).is_some() {
+            return Ok(());
+        }
+        let path = shared.config.as_deref().ok_or("找不到 yamabiko.toml")?;
+        if !config::has_endpoints(&read_kernel_config(path)?)? {
+            // 首次启动的空配置等待用户添加节点或订阅。
+            return Ok(());
+        }
+        start_kernel(shared, false)
+    });
 }
 
 /// 在 Web 应用任务线程中运行，返回实际的取消或启动错误。
@@ -763,19 +768,13 @@ pub fn restart_for_web() -> Result<(), String> {
 }
 
 fn toggle_tun(shared: &'static Shared) {
-    if shared.busy.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let _ = thread::Builder::new()
-        .name("tsui-tun".into())
-        .spawn(move || {
-            let result = if probe_tun(&shared.base) {
-                stop_managed_kernel(shared).map(|_| ())
-            } else {
-                start_kernel(shared, true)
-            };
-            finish_kernel_action(shared, result, false);
-        });
+    spawn_kernel_action(shared, "tsui-tun", false, move || {
+        if probe_tun(&shared.base) {
+            stop_managed_kernel(shared).map(|_| ())
+        } else {
+            start_kernel(shared, true)
+        }
+    });
 }
 
 fn stop_managed_kernel(shared: &Shared) -> Result<bool, String> {
@@ -840,18 +839,18 @@ pub fn kernel_restarts() -> u32 {
 }
 
 fn restart_kernel(shared: &'static Shared) {
-    if shared.busy.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    thread::spawn(move || {
-        let result = restart_managed(shared);
-        finish_kernel_action(shared, result, true);
+    spawn_kernel_action(shared, "tsui-restart", true, move || {
+        restart_managed(shared)
     });
+}
+
+fn read_kernel_config(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path).map_err(|err| format!("无法读取 yamabiko.toml：{err}"))
 }
 
 fn restart_managed(shared: &Shared) -> Result<(), String> {
     let config = shared.config.as_ref().ok_or("找不到 yamabiko.toml")?;
-    let raw = fs::read_to_string(config).map_err(|_| "找不到 yamabiko.toml")?;
+    let raw = read_kernel_config(config)?;
     if !config::has_endpoints(&raw)? {
         return Err("尚未配置节点或订阅，请先在 Web 面板导入".into());
     }
@@ -869,7 +868,7 @@ fn update_kernel(shared: &'static Shared) {
     if shared.busy.load(Ordering::SeqCst) {
         return;
     }
-    let _ = thread::Builder::new()
+    if let Err(err) = thread::Builder::new()
         .name("tsui-update".into())
         .spawn(move || {
             let result = run_update(shared);
@@ -882,7 +881,10 @@ fn update_kernel(shared: &'static Shared) {
                 Ok(None) => {}
                 Err(err) => message_box(&err, MB_ICONWARNING),
             }
-        });
+        })
+    {
+        message_box(&format!("无法创建内核更新线程：{err}"), MB_ICONWARNING);
+    }
 }
 
 fn run_update(shared: &Shared) -> Result<Option<String>, String> {
@@ -945,20 +947,22 @@ fn start_kernel(shared: &Shared, force_tun: bool) -> Result<(), String> {
     let config = shared.config.as_ref().ok_or(
         "找不到 yamabiko.toml：请将其放在 tsubasa-tui.exe 同目录，或设置环境变量 YAMABIKO_CONFIG",
     )?;
-    let raw = fs::read_to_string(config).map_err(|_| "无法读取 yamabiko.toml".to_owned())?;
+    let raw = read_kernel_config(config)?;
     if !config::has_endpoints(&raw)? {
         return Err("尚未配置节点或订阅：请先在 Web 面板添加节点或订阅".into());
     }
-    let direct = is_elevated();
-    if force_tun {
-        if !direct {
-            ensure_elevated(shared)?;
-        }
-        stop_managed_kernel(shared)?;
-    } else if kernel_fields(&shared.base).is_some() {
+    if !force_tun && kernel_fields(&shared.base).is_some() {
         return Ok(());
     }
     if force_tun || !config::is_proxy_config(&raw) {
+        // 用户取消授权时，保留当前内核和磁盘配置。
+        let direct = is_elevated();
+        if !direct {
+            ensure_elevated(shared)?;
+        }
+        if force_tun {
+            stop_managed_kernel(shared)?;
+        }
         config::enable_tun_file(config)?;
         if direct {
             let mut kernel = shared.kernel.lock().expect("kernel process");
@@ -969,7 +973,6 @@ fn start_kernel(shared: &Shared, force_tun: bool) -> Result<(), String> {
                 *kernel = Some(start_detached(core, config)?);
             }
         } else {
-            ensure_elevated(shared)?;
             shared
                 .elevated
                 .lock()

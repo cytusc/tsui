@@ -2,6 +2,11 @@
 
 TSUI 的 main 是稳定线，dev 集成双渠道管理。客户端源码来自 cytusc/yamabiko，传输库和服务端来自 cytusc/tsubasa。保留两个 Fork 的 origin 指向上游，向 personal 推送。稳定版以通过验收的标签为准。
 
+| v313.05-perf.1 | 提交 |
+| --- | --- |
+| Yamabiko | `a5b7d034c2f8d9b92d14ba367e95544d2b72dd70` |
+| Tsubasa | `23ab6c9dab7b9b1faaba12b00b19c4921a449abb` |
+
 | v310.34-perf.9 基线 | 提交 |
 | --- | --- |
 | Yamabiko | 83e961de3513010d0f48c75ac30cb0859c9796f0 |
@@ -28,11 +33,11 @@ Windows 打包默认获取官方最新稳定版归档并校验 GitHub 发布的 
 ## 开发与发布
 
 1. 两个 Fork 的 dev 推送触发候选构建与上游合并预检。GitHub 定时与手动入口要求相应工作流已进入默认分支。自动预检只读，冲突保留在任务摘要。
-2. 在独立同步分支合并对应上游标签。核查传输算法、握手、配置、控制 API 和测试变更。同步更新 upstream.version、工作区及候选版本。先固定传输库，再更新客户端 transport.lock。
-3. 通过混合互联和性能验收后，用同一版本的正式标签分别创建发行。Yamabiko 资产命名如 yamabiko-310.34-perf.10-windows-amd64.zip、yamabiko-310.34-perf.10-linux-arm64.tar.gz。上传归档、SHA256SUMS 和 commits.txt，重新下载核验。TSUI 本体沿用独立的签名发行流程。
-4. 服务端安装与回退见 cytusc/tsubasa 的 deploy/isolated。旧版试用脚本只用于历史记录。
+2. 在两个仓库的 `dev` 核对 `upstream.version`、`go.mod`、`go.work.perf9` 与候选版本。先确定 Tsubasa 发布提交，再把完整提交号写入 Yamabiko 的 `transport.lock`。
+3. 完成交叉互联和性能验收后，为两个仓库使用相同的 `vX.Y-perf.N` 标签。核对本轮工作流的校验清单和 `commits.txt`，发布顺序和复核步骤见[部署与发布指南](deployment.md)。TSUI 独立签名发行。
+4. 服务端按 `cytusc/tsubasa` 包内的 `deploy/systemd/README.md` 安装和回退。`deploy/isolated` 只记录历史试验。
 
-## 本轮候选
+## 历史候选与测试记录
 
 客户端构建提交 551660d24253010b254ba56a0a84f73e5a808e15，传输库 0b35eea358dcfb576faf83e66d2c272cc40468fe。后续两仓各有一次仅涉及 CI 的提交。官方 v312.25 预检发现 internal/stream/conn.go、relay/batch_linux.go、relay/streams.go 和 internal/socks/socks.go 内容冲突，继续使用 v310.34 基线。
 

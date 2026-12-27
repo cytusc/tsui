@@ -2008,6 +2008,18 @@ mod tests {
     }
 
     #[test]
+    fn verifies_package_size_and_contents() {
+        let path = std::env::temp_dir().join(format!("tsui-package-{}", std::process::id()));
+        let expected = format!("{:x}", Sha256::digest(b"package"));
+        fs::write(&path, b"package").unwrap();
+        verify_file(&path, 7, &expected).unwrap();
+        assert!(verify_file(&path, 8, &expected).is_err());
+        fs::write(&path, b"changed").unwrap();
+        assert!(verify_file(&path, 7, &expected).is_err());
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
     fn verifies_manifest_signature() {
         use ring::signature::KeyPair;
         let seed = [7u8; 32];
