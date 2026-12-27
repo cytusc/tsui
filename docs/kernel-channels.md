@@ -19,7 +19,7 @@ Yamabiko 的 transport.lock 固定传输库完整提交。同步上游后检查 
 
 切换使用同目录 .next 与 .previous 暂存。版本和活跃路径检查失败会尝试恢复原文件，成功后清除旧文件。Linux 由独立 systemd 定时任务执行，Web 会随网关重启。可通过 journalctl -u tsu-kernel-switch 诊断。遇到断电或主机重启导致的遗留文件时，先核实运行进程、文件摘要和服务状态，再决定恢复哪个文件。不要直接清除尚未验证的 .previous。
 
-Windows 打包默认使用固定摘要的官方归档。定制时同时设置 YAMABIKO_ZIP、YAMABIKO_VERSION 和 YAMABIKO_SHA256。内核精简包不含 Flutter 和 Wintun，TSUI 打包时单独提供 Wintun。已安装的旧 TSUI 仍使用旧更新逻辑。
+Windows 打包默认获取官方最新稳定版归档并校验 GitHub 发布的 SHA256。定制时同时设置 YAMABIKO_ZIP、YAMABIKO_VERSION 和 YAMABIKO_SHA256。内核精简包不含 Flutter 和 Wintun，TSUI 打包时单独提供 Wintun。已安装的旧 TSUI 仍使用旧更新逻辑。
 
 ## 传输开关
 

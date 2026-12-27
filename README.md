@@ -4,7 +4,7 @@
 
 TSUI 是面向 [yamabiko](https://github.com/AFK-in-RL/yamabiko) 的独立终端客户端，使用 Rust 和 Ratatui 构建。可单独运行，也可配合 Linux IPv4 网关、DNS 中继和网络监控脚本部署。退出界面后代理内核继续运行。
 
-当前推荐使用 [Yamabiko v310.34](https://github.com/AFK-in-RL/yamabiko/releases/tag/v310.34)，该版本使用 [tsubasa v310.34](https://github.com/AFK-in-RL/tsubasa/releases/tag/v310.34)。TSUI 独立发布，交互参考 [Bowel](https://github.com/21stware/bowel)。Windows x64 发布包内置 Yamabiko v310.34 内核与 Wintun 驱动，是一个解压即用的独立目录；Linux 发布包与源码不包含代理内核。所有发布包均不包含 Geo 数据、订阅或节点。
+TSUI 独立发布，交互参考 [Bowel](https://github.com/21stware/bowel)。Windows x64 发布包内置打包时的 [Yamabiko 官方稳定版](https://github.com/AFK-in-RL/yamabiko/releases/latest)与 Wintun 驱动，是一个解压即用的独立目录；Linux 发布包与源码不包含代理内核。所有发布包均不包含 Geo 数据、订阅或节点。
 
 > 网关健康检查失败后，新连接会尝试直连，IPv6 也可能绕过代理。请先阅读部署文档，再决定接管范围。
 
@@ -54,7 +54,7 @@ control = "127.0.0.1:9301"
 
 ## Web 控制面板
 
-在本机启动 Yamabiko v310.34，使用上面的 `control` 设置，然后在 TSUI 仓库根目录运行。
+在本机启动 Yamabiko 官方稳定版，使用上面的 `control` 设置，然后在 TSUI 仓库根目录运行。
 
 ```sh
 npm --prefix web ci

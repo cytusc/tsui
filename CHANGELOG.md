@@ -1,5 +1,10 @@
 # 变更记录
 
+## [0.2.9](https://github.com/cytusc/tsui/releases/tag/v0.2.9)
+
+- Windows 新安装包默认内置打包时最新的 Yamabiko 官方稳定版，打包时校验 GitHub 发布的 SHA256。
+- 应用内升级保留现有内核、节点和分流规则。需要更新内核时，请在设置页选择对应渠道并点击“检查更新”。
+
 ## [0.2.8](https://github.com/cytusc/tsui/releases/tag/v0.2.8)
 
 - 官方稳定版和自编译性能版分别保存在本地。取消确认或重启后仍可直接切换，首次切换会保留原来的内核。

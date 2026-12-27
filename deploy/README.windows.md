@@ -1,6 +1,6 @@
 # TSUI Windows x64
 
-TSUI 的 Windows 发布包是一个解压即用的独立目录：包含 TSUI 本身、[Yamabiko v310.34](https://github.com/AFK-in-RL/yamabiko/releases/tag/v310.34) 内核、Wintun 驱动、Web 控制面板与依赖许可。双击 `tsubasa-tui.exe` 进入系统托盘并准备 Web 面板，配置中已有节点或订阅时自动启动同目录的 yamabiko 内核；左键单击托盘图标在默认浏览器打开面板，右键弹出菜单。
+TSUI 的 Windows 发布包是一个解压即用的独立目录：包含 TSUI 本身、[Yamabiko 官方稳定版](https://github.com/AFK-in-RL/yamabiko/releases/latest) 内核、Wintun 驱动、Web 控制面板与依赖许可。双击 `tsubasa-tui.exe` 进入系统托盘并准备 Web 面板，配置中已有节点或订阅时自动启动同目录的 yamabiko 内核；左键单击托盘图标在默认浏览器打开面板，右键弹出菜单。
 
 ## 首次启动
 
@@ -76,7 +76,7 @@ TSUI 的 Windows 发布包是一个解压即用的独立目录：包含 TSUI 本
 
 ## 从源码构建
 
-在仓库根目录使用 Windows x64 Rust MSVC 工具链、Node.js 与 curl。
+在仓库根目录使用 Windows x64 Rust MSVC 工具链、Node.js、Python 3 和 curl。
 
 ```powershell
 rustup target add x86_64-pc-windows-msvc
@@ -86,6 +86,8 @@ cargo build --locked --release --target x86_64-pc-windows-msvc
 cargo run --locked --manifest-path xtask/Cargo.toml -- windows
 ```
 
-Rust 归档工具 会自动下载并校验固定版本的上游 yamabiko Windows x64 归档（`v310.34`）和 [Wintun 0.14.1](https://www.wintun.net/) 归档，缓存到 `build/cache`，然后将 `yamabiko.exe`、`wintun.dll`、`yamabiko.version`、`yamabiko.example.toml` 与上游/Wintun 许可一起打入 ZIP。离线或需要替换来源时可设置环境变量：`YAMABIKO_ZIP` 指向本地 yamabiko 归档，`WINTUN_ZIP` 指向本地 Wintun 归档，或 `WINTUN_DLL` 直接指向 amd64 的 `wintun.dll`。
+归档工具默认获取 Yamabiko 最新正式发行版，按 GitHub 提供的 SHA256 校验 Windows AMD64 压缩包。查询、下载或校验失败会中止打包。实际内核版本写入 `yamabiko.version` 和 TSUI 发布说明。应用内升级 TSUI 会保留原有内核和配置。
+
+需要固定版本时设置 `YAMABIKO_VERSION`（例如 `v312.25`）。离线打包时同时设置 `YAMABIKO_ZIP`、`YAMABIKO_VERSION` 和 `YAMABIKO_SHA256`。默认下载的内核和 [Wintun 0.14.1](https://www.wintun.net/) 归档缓存在 `build/cache`。可用 `WINTUN_ZIP` 指定本地 Wintun 归档，或用 `WINTUN_DLL` 指定 amd64 驱动。
 
 ZIP 与 `.zip.sha256` 文件输出到 `dist`。ZIP 根目录包含图形入口 `tsubasa-tui.exe`、命令行入口 `tsubasa-cli.exe`、`yamabiko.exe`、`wintun.dll`、`yamabiko.version`、`yamabiko.example.toml`、`web/` 和文档许可。Geo 数据、订阅和节点仍需自行准备。

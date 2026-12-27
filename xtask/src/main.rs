@@ -164,28 +164,21 @@ fn windows(files: &mut Files) -> Result {
         pe(&data, Some(sub))?;
         files.insert(name.into(), data);
     }
-    let version = env::var("YAMABIKO_VERSION").unwrap_or_else(|_| "v310.34".into());
-    if version != "v310.34" && env::var_os("YAMABIKO_ZIP").is_none() {
-        return Err("YAMABIKO_VERSION requires YAMABIKO_ZIP".into());
-    }
-    let expected = env::var("YAMABIKO_SHA256").unwrap_or_else(|_| {
-        "f9ae5132679627e681c6afde6cd43c0f3c0a2dcbd8ccb10a2c00c5a978927dc1".into()
-    });
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let release = output(python, &["-B", "scripts/yamabiko_release.py"])?;
+    let (version, expected) = release.split_once(' ').ok_or("invalid Yamabiko release")?;
+    let number = version.strip_prefix('v').ok_or("invalid Yamabiko tag")?;
     let path = cached(
         &format!(
-            "https://github.com/AFK-in-RL/yamabiko/releases/download/{version}/yamabiko-310.34-windows-amd64.zip"
+            "https://github.com/AFK-in-RL/yamabiko/releases/download/{version}/yamabiko-{number}-windows-amd64.zip"
         ),
-        &expected,
+        expected,
         "YAMABIKO_ZIP",
     )?;
-    if digest(&path)? != expected
-        || version.is_empty()
-        || !version
-            .bytes()
-            .all(|c| c.is_ascii_digit() || b"v.-perf".contains(&c))
-    {
-        return Err("invalid YAMABIKO_VERSION or YAMABIKO_SHA256".into());
+    if digest(&path)? != expected {
+        return Err(format!("Yamabiko {version} SHA256 mismatch").into());
     }
+    println!("Packaging Yamabiko {version} (SHA256 {expected})");
     extract(
         path,
         &[
@@ -362,7 +355,7 @@ fn hex_encode(bytes: &[u8]) -> String {
     text
 }
 fn decode_hex(text: &str) -> Result<Vec<u8>> {
-    if text.len() % 2 != 0 {
+    if !text.len().is_multiple_of(2) {
         return Err("odd-length hex".into());
     }
     (0..text.len())
@@ -479,7 +472,16 @@ fn notes() -> Result {
     if body.is_empty() {
         return Err(format!("empty CHANGELOG section for {version}").into());
     }
-    println!("{body}");
+    let base = format!("tsui-v{version}-windows-x64");
+    let mut zip = ZipArchive::new(File::open(format!("dist/{base}.zip"))?)?;
+    let mut kernel = String::new();
+    zip.by_name(&format!("{base}/yamabiko.version"))?
+        .read_to_string(&mut kernel)?;
+    let kernel = kernel.trim();
+    if kernel.is_empty() {
+        return Err("missing bundled Yamabiko version".into());
+    }
+    println!("{body}\n\nWindows x64 内置 Yamabiko {kernel}。");
     Ok(())
 }
 
