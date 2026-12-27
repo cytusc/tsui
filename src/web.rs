@@ -206,6 +206,17 @@ fn respond(
                     "kernel/check" => {
                         crate::kernel::check(source).map(|version| json!({"version":version}))
                     }
+                    "kernel/download" if local.is_some() => {
+                        crate::kernel::manage(source, base, crate::kernel::Action::Download)
+                    }
+                    "kernel/confirm" if local.is_some() => crate::kernel::manage(
+                        source,
+                        base,
+                        crate::kernel::Action::Confirm {
+                            tag: body["version"].as_str().unwrap_or_default(),
+                            hash: body["hash"].as_str().unwrap_or_default(),
+                        },
+                    ),
                     "kernel/install" if local.is_some() => crate::kernel::install(
                         source,
                         body["version"].as_str().unwrap_or_default(),

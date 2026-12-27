@@ -5,14 +5,21 @@ use std::{fs, io::Read, path::Path, sync::Mutex, time::Duration};
 
 type Result<T> = std::result::Result<T, String>;
 const LIMIT: u64 = 64 << 20;
-static BUSY: Mutex<()> = Mutex::new(());
+// Keep one verified binary in memory. A dismissed dialog never leaves a .next file.
+struct Prepared {
+    from: String,
+    tag: String,
+    hash: String,
+    data: Vec<u8>,
+}
+static PREPARED: Mutex<Option<Prepared>> = Mutex::new(None);
 
 pub fn busy() -> bool {
     #[cfg(target_os = "linux")]
     if Path::new(PENDING).exists() {
         return true;
     }
-    BUSY.try_lock().is_err()
+    PREPARED.try_lock().is_err()
 }
 
 fn version(v: &str) -> Option<(Vec<u32>, Option<u32>)> {
@@ -188,12 +195,15 @@ fn io(e: std::io::Error) -> String {
     e.to_string()
 }
 
-fn stage(core: &Path, release: &Release) -> Result<()> {
+fn download(release: &Release) -> Result<Vec<u8>> {
     let archive = get(&release.url, LIMIT)?;
     if digest(&archive) != release.hash {
         return Err("内核归档摘要不符".into());
     }
-    let data = binary(&archive)?;
+    binary(&archive)
+}
+
+fn stage(core: &Path, data: &[u8]) -> Result<()> {
     let next = core.with_extension("next");
     if core.with_extension("previous").exists() {
         return Err("检测到上次未完成的切换，已保留恢复文件".into());
@@ -201,7 +211,7 @@ fn stage(core: &Path, release: &Release) -> Result<()> {
     let mut file = fs::File::create_new(&next).map_err(io)?;
     let res = (|| {
         use std::io::Write;
-        file.write_all(&data).map_err(io)?;
+        file.write_all(data).map_err(io)?;
         file.sync_all().map_err(io)?;
         drop(file);
         #[cfg(target_os = "linux")]
@@ -400,19 +410,31 @@ pub fn executor() -> Result<()> {
     result
 }
 
+pub enum Action<'a> {
+    Download,
+    Confirm { tag: &'a str, hash: &'a str },
+    Install(&'a str),
+}
+
+fn take_download(
+    slot: &mut Option<Prepared>,
+    current: &str,
+    tag: &str,
+    hash: &str,
+) -> Result<Vec<u8>> {
+    slot.take_if(|p| p.from == current && p.tag == tag && p.hash == hash)
+        .map(|p| p.data)
+        .ok_or_else(|| "运行版本或下载内容已变化，请重新下载".into())
+}
+
 pub fn install(source: &str, tag: &str, base: &str) -> Result<Value> {
-    let _guard = BUSY.try_lock().map_err(|_| "内核操作正在进行")?;
+    manage(source, base, Action::Install(tag))
+}
+
+pub fn manage(source: &str, base: &str, action: Action<'_>) -> Result<Value> {
+    let mut slot = PREPARED.try_lock().map_err(|_| "内核操作正在进行")?;
     if crate::update::writes_blocked() {
         return Err("应用升级正在进行".into());
-    }
-    let release = latest(source)?;
-    if release.tag != tag {
-        return Err("发行版本已变化，请重新检查".into());
-    }
-    let status = live(base)?;
-    let current = status["version"].as_str().ok_or("缺少运行版本")?;
-    if channel(current)? == source && !newer(tag, current) {
-        return Err("当前渠道没有更高版本".into());
     }
     #[cfg(windows)]
     let core = crate::tray::managed_core()?;
@@ -422,7 +444,46 @@ pub fn install(source: &str, tag: &str, base: &str) -> Result<Value> {
     if Path::new(PENDING).exists() || base != "http://127.0.0.1:19349" {
         return Err("需要已启动的受管网关".into());
     }
-    stage(&core, &release)?;
+    let status = live(base)?;
+    let current = status["version"].as_str().ok_or("缺少运行版本")?;
+    let active = channel(current)?;
+    let (tag, data) = match action {
+        Action::Confirm { tag, hash } => {
+            if channel(tag)? != source {
+                return Err("内核渠道与版本不匹配".into());
+            }
+            (tag, take_download(&mut slot, current, tag, hash)?)
+        }
+        Action::Download | Action::Install(_) => {
+            let release = latest(source)?;
+            if matches!(action, Action::Install(tag) if release.tag != tag) {
+                return Err("发行版本已变化，请重新检查".into());
+            }
+            if active == source && !newer(&release.tag, current) {
+                return Err("当前渠道没有更高版本".into());
+            }
+            if let Action::Install(tag) = action {
+                (tag, download(&release)?)
+            } else {
+                // Reuse a cancelled download only after rechecking the published digest.
+                let response = json!({"version":release.tag,"hash":release.hash,"from":current});
+                if !slot.as_ref().is_some_and(|p| {
+                    p.from == current && p.tag == release.tag && p.hash == release.hash
+                }) {
+                    let data = download(&release)?;
+                    *slot = Some(Prepared {
+                        from: current.to_owned(),
+                        tag: release.tag,
+                        hash: release.hash,
+                        data,
+                    });
+                }
+                return Ok(response);
+            }
+        }
+    };
+    *slot = None;
+    stage(&core, &data)?;
     #[cfg(windows)]
     let result = crate::tray::switch_core(tag);
     #[cfg(target_os = "linux")]
@@ -437,6 +498,25 @@ pub fn install(source: &str, tag: &str, base: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn confirmation_consumes_only_matching_download_once() {
+        let mut slot = Some(Prepared {
+            from: "310.34".into(),
+            tag: "v310.34-perf.1".into(),
+            hash: "abc".into(),
+            data: vec![42],
+        });
+        let tag = "v310.34-perf.1";
+        assert!(take_download(&mut slot, "310.35", tag, "abc").is_err());
+        assert!(take_download(&mut slot, "310.34", "v310.35", "abc").is_err());
+        assert!(take_download(&mut slot, "310.34", tag, "def").is_err());
+        assert_eq!(
+            take_download(&mut slot, "310.34", tag, "abc").unwrap(),
+            vec![42]
+        );
+        assert!(take_download(&mut slot, "310.34", tag, "abc").is_err());
+    }
+
     #[test]
     fn release_requires_matching_channel_platform_and_digest() {
         let assets=["linux-arm64.tar.gz","windows-amd64.zip","linux-amd64.tar.gz"].map(|suffix|json!({

@@ -10,7 +10,7 @@ type Channel = typeof channels[number]
 const labels = { official: '官方稳定版', custom: '自编译性能版' }
 const sources = { official: 'AFK-in-RL/yamabiko', custom: 'cytusc/yamabiko' }
 type Runtime = { channel: Channel; version: string; managed: boolean; busy: boolean; os: string; arch: string }
-type Target = { channel: Channel; version: string }
+type Target = { channel: Channel; version: string; hash: string; from: string }
 const read = (signal?: AbortSignal) => request<Runtime>('kernel', undefined, signal)
 const normalize = (version: string) => version.replace(/^v/, '')
 
@@ -33,14 +33,15 @@ export function KernelManager({ disabled }: { disabled: boolean }) {
     try {
       const current = await read()
       setRuntime(current)
-      const release = await request<{ version: string }>('kernel/check', { channel })
-      if (current.channel === channel && normalize(release.version) === normalize(current.version)) {
-        setMessage('当前渠道已是最新版本。')
-      } else {
-        setTarget({ channel, version: release.version })
-      }
+      setMessage(current.channel === channel
+        ? '正在检查更新，发现新版后将自动下载并校验。'
+        : '正在下载并校验内核，当前连接不受影响。')
+      const downloaded = await request<Omit<Target, 'channel'>>('kernel/download', { channel })
+      if (downloaded.from !== current.version) throw new Error('运行版本已变化，请刷新后重试。')
+      setMessage('')
+      setTarget({ ...downloaded, channel })
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : '无法检查发行版本')
+      setMessage(error instanceof Error ? error.message : '内核下载失败，请重试。')
     } finally {
       setChecking(undefined)
     }
@@ -49,7 +50,7 @@ export function KernelManager({ disabled }: { disabled: boolean }) {
   async function install() {
     if (!target || disabled) return false
     try {
-      const result = await request<{ pending: boolean }>('kernel/install', target)
+      const result = await request<{ pending: boolean }>('kernel/confirm', target)
       if (result.pending) {
         setMessage('网关正在切换，等待路径健康检查…')
         for (let i = 0; i < 75; i++) {
@@ -83,13 +84,14 @@ export function KernelManager({ disabled }: { disabled: boolean }) {
             <div className="min-w-0 flex-1 basis-[180px]">
               <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-medium text-fg-2">
                 {labels[channel]}
+                {channel === 'official' && <Badge plain variant="muted">默认</Badge>}
                 {active && <Badge plain variant="green">运行中 · {runtime.version}</Badge>}
               </div>
               <div className="mt-0.5 text-[11.5px] text-muted-foreground">{sources[channel]}</div>
             </div>
-            <Button size="sm" variant="outline" disabled={disabled || !runtime?.managed || !!checking || !!target}
+            <Button size="sm" variant={active ? 'outline' : 'default'} disabled={disabled || !runtime?.managed || !!checking || !!target}
               onClick={() => void check(channel)}>
-              {checking === channel ? '正在检查…' : (active ? '检查更新' : '查看可切换版本')}
+              {checking === channel ? (active ? '检查并下载…' : '下载校验中…') : (active ? '检查更新' : '下载安装')}
             </Button>
           </div>
         )
@@ -97,8 +99,26 @@ export function KernelManager({ disabled }: { disabled: boolean }) {
       <ListFoot><span role="status">{message || (runtime && !runtime.managed
         ? '当前为外部内核，请通过托盘或受管网关切换。' : '切换保留配置和分流，健康检查失败时恢复原内核。')}</span></ListFoot>
       <ConfirmDialog open={!!target} onOpenChange={open => { if (!open) setTarget(undefined) }}
-        title="确认更换内核" confirmLabel="下载并切换" onConfirm={install}
-        description={target && `从 ${sources[target.channel]} 下载 ${target.version}，替换当前 ${runtime?.version}。校验完成后连接会短暂中断，验证成功后清理旧版。`} />
+        title="确认更换内核" confirmLabel="开始切换内核" onConfirm={install}
+        description="下载和校验已完成。切换时连接会短暂中断，配置和分流将保留。">
+        {target && runtime && (
+          <div className="space-y-3">
+            <div className="grid gap-2 sm:grid-cols-2">
+              <div className="rounded-xl border border-line-2 bg-secondary p-3">
+                <div className="text-xs text-muted-foreground">当前运行</div>
+                <div className="mt-2 text-sm font-semibold">{labels[runtime.channel]}</div>
+                <div className="mt-1 break-all font-mono text-xs">v{normalize(runtime.version)}</div>
+              </div>
+              <div className="rounded-xl border border-primary/30 bg-primary-soft p-3">
+                <div className="text-xs font-medium text-primary">即将切换 · 已校验</div>
+                <div className="mt-2 text-sm font-semibold">{labels[target.channel]}</div>
+                <div className="mt-1 break-all font-mono text-xs">v{normalize(target.version)}</div>
+              </div>
+            </div>
+            <p className="text-xs text-muted-foreground">切换后自动检查连接，检查失败时恢复原内核。</p>
+          </div>
+        )}
+      </ConfirmDialog>
     </ListCard>
   )
 }
