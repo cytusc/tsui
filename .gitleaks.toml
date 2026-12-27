@@ -14,6 +14,11 @@ regexes = ['''@(?:[\w.-]+\.example|example\.org|host)(?::(?:443|8443)\b|#NoPort$
 [[rules.allowlists]]
 regexes = ['''^tsubasa://密码@服务器:端口''']
 
+[[rules.allowlists]]
+condition = "AND"
+paths = ['''^deploy/perf9/home\.py$''']
+regexes = ['''^tsubasa://\{password\}@\{endpoint\}#\{NAME\}$''']
+
 [[rules]]
 id = "subscription-url"
 description = "Subscription URL with a token or private path"
