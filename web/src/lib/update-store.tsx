@@ -65,7 +65,8 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
     setDisconnectedAt(null)
     setAttempt(0)
     const task = next.task
-    if (task?.phase === 'done' && task.to) {
+    // The first snapshot can contain a completed task from a previous session.
+    if (task?.phase === 'done' && task.to && prev && (prev.task?.id !== task.id || prev.task.phase !== 'done')) {
       const key = `tsu.update.notified.${task.id}`
       let seen = notifiedRef.current.has(task.id)
       let canRemember = true

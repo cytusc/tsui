@@ -2093,7 +2093,7 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
 name = "tsubasa-tui"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "base64",
  "crossterm",

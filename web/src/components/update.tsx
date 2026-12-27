@@ -711,7 +711,7 @@ export function UpdateDialog({ hasUnsavedDraft }: { hasUnsavedDraft: boolean }) 
   const activeTask = snapshot?.task && isActivePhase(snapshot.task.phase) ? snapshot.task : null
   const failedTask =
     snapshot?.task && snapshot.task.phase === 'failed' && snapshot.task.from === snapshot.current ? snapshot.task : null
-  const done = dialog === 'update' && snapshot?.task?.phase === 'done'
+  const done = dialog === 'update' && snapshot?.task?.phase === 'done' && !snapshot.candidate
   const hasUpdateContent = Boolean(activeTask || failedTask || snapshot?.candidate || snapshot?.task?.phase === 'cancelled')
   const mode = done ? 'done' : dialog === 'update' && hasUpdateContent ? 'update' : 'version'
 
