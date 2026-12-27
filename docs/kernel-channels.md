@@ -2,6 +2,13 @@
 
 TSUI 的 main 是稳定线，dev 集成双渠道管理。客户端源码来自 cytusc/yamabiko，传输库和服务端来自 cytusc/tsubasa。保留两个 Fork 的 origin 指向上游，向 personal 推送。稳定版以通过验收的标签为准。
 
+| v313.05-perf.2 | 提交 |
+| --- | --- |
+| Yamabiko | `4eebff006b1213b80e9218b4d82f22a7ee595bc2` |
+| Tsubasa | `fd00fd6dd29552ff05751251ac08d54397c6e60b` |
+
+上游重新发布了 `v313.05`。`perf.2` 合并了 Yamabiko `ae31ce7` 和 Tsubasa `14fe23b`，包含 Linux 单核环境下 UDP 接收缓冲区较小时的下载修复。下面的 `perf.1` 基于同名标签的初版，可用作回退。
+
 | v313.05-perf.1 | 提交 |
 | --- | --- |
 | Yamabiko | `a5b7d034c2f8d9b92d14ba367e95544d2b72dd70` |

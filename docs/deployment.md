@@ -5,7 +5,7 @@
 复制 [README 的对应命令](../README.md#linux-一键安装)。三个角色共用 TSUI Release 附件 `tsui-install.pyz`。需要 Python 3.9 或更新版本并包含 `tarfile.data_filter` 补丁。升级系统 Python 可获得该补丁。安装器与 `tsui-install.pyz.sha256` 可在发布页单独下载核对。
 
 - `tsui` 仅用于 Linux ARM64，按网关现有 `eth0` 网络配置安装。默认官方渠道，追加 `--kernel custom` 可选择自编译版。
-- `yamabiko` 和 `tsubasa` 支持 Linux AMD64、ARM64。两端可追加同一个 `--kernel v313.05-perf.1` 固定版本。两端均会启动服务并设为开机启动。
+- `yamabiko` 和 `tsubasa` 支持 Linux AMD64、ARM64。两端可追加同一个 `--kernel v313.05-perf.2` 固定版本。两端均会启动服务并设为开机启动。
 - 安装后分别用 `systemctl status tsu-web.socket`、`systemctl status yamabiko`、`systemctl status tsubasa-tun` 核对。使用 `--check` 时只检查发布元数据，不安装。
 - 维护者运行 `bash scripts/package-installer.sh` 可生成与 CI 相同结构的安装器和校验文件。发布前可在测试机使用 `sudo python3 -I tsui-install.pyz <角色>`。
 
@@ -28,8 +28,8 @@
 TSUI 独立发版。自编译网关和服务端应使用同一轮验收的内核标签，避免分别查询最新版本时跨过发行时间。下面以已有正式版为例。
 
 ```sh
-python -m scripts.prepare_deploy gateway-arm64 --tsui v0.2.10 --kernel v313.05-perf.1 --output dist/deploy/gateway-313.05-perf.1
-python -m scripts.prepare_deploy server-amd64 --kernel v313.05-perf.1 --output dist/deploy/server-313.05-perf.1
+python -m scripts.prepare_deploy gateway-arm64 --tsui v0.2.10 --kernel v313.05-perf.2 --output dist/deploy/gateway-313.05-perf.2
+python -m scripts.prepare_deploy server-amd64 --kernel v313.05-perf.2 --output dist/deploy/server-313.05-perf.2
 ```
 
 网关使用 `--kernel custom` 获取最新自编译版，使用 `--kernel v313.05` 固定官方版。Windows ZIP 的内核版本由 TSUI 发布包决定，可在安装后的设置页选择其他渠道。下载的摘要来自 GitHub，应用内更新另有签名清单验证。
