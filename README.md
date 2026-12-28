@@ -6,6 +6,18 @@ TSUI 是 [Yamabiko](https://github.com/AFK-in-RL/yamabiko) 的独立管理界面
 
 TSUI 负责管理，Yamabiko 负责客户端网络连接，[Tsubasa](https://github.com/AFK-in-RL/tsubasa) 提供底层传输和服务端。**发布包不提供节点或订阅**。已有节点的用户只需安装客户端，自建节点时再部署服务端。
 
+## 界面预览
+
+Web 面板包含概览、导流、连接、日志、规则、订阅和设置七个页面。截图中使用的节点、地址与日志均为示例数据。
+
+| 概览 | 导流 |
+| :---: | :---: |
+| ![概览：出口、分流组与实时流量](docs/images/web-overview.png) | ![导流：规则命中与分流去向](docs/images/web-flow.png) |
+| **规则** | **订阅** |
+| ![规则：分流组、域名规则与选点策略](docs/images/web-rules.png) | ![订阅：订阅源与节点握手延迟](docs/images/web-subscription.png) |
+| **连接** | **设置** |
+| ![连接：内核连接与 DNS 决策](docs/images/web-connections.png) | ![设置：内核管理与基础配置](docs/images/web-settings.png) |
+
 ## 选择安装方式
 
 | 你的需求 | 安装内容 | 默认内核 |
@@ -61,15 +73,16 @@ TSUI 和内核分别发布。应用内更新会验证签名清单，保留现有
 
 ## 上游、致谢与许可
 
-TSUI 由本仓库独立维护和发布。以下项目由各自作者维护，自编译版的修改和支持由对应 Fork 负责。
+TSUI 由本仓库独立维护和发布。以下项目由各自作者维护，其中自编译版的修改和支持由对应 Fork [cytusc/Yamabiko](https://github.com/cytusc/yamabiko) 与 [cytusc/Tsubasa](https://github.com/cytusc/tsubasa) 负责。
 
-- [AFK-in-RL/Yamabiko](https://github.com/AFK-in-RL/yamabiko) 提供客户端、配置和控制接口。[AFK-in-RL/Tsubasa](https://github.com/AFK-in-RL/tsubasa) 提供传输协议、传输库和服务端。感谢上游作者及贡献者。
-- 终端界面使用 [Ratatui](https://github.com/ratatui/ratatui)，交互设计参考 [Bowel](https://github.com/21stware/bowel)。Windows TUN 使用 [Wintun](https://www.wintun.net/)。
-- 部分内置规则整理自 [V2Fly/domain-list-community](https://github.com/v2fly/domain-list-community)（[MIT 许可](deploy/licenses/v2fly-domain-list-community.txt)）。Windows 默认远程规则源来自 [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat/tree/meta/geo/geosite)。
+- [AFK-in-RL/Yamabiko](https://github.com/AFK-in-RL/yamabiko) 提供客户端、配置和控制接口，[AFK-in-RL/Tsubasa](https://github.com/AFK-in-RL/tsubasa) 提供传输协议、传输库和服务端。感谢上游作者及贡献者。
+- 终端界面使用 [Ratatui](https://github.com/ratatui/ratatui)，交互设计参考 [Bowel](https://github.com/21stware/bowel)；Windows TUN 使用 [Wintun](https://www.wintun.net/)。
+- Web 面板使用 [React](https://react.dev/)、[Radix UI](https://www.radix-ui.com/)、[Tailwind CSS](https://tailwindcss.com/)、[Lucide](https://lucide.dev/) 与 [Sonner](https://sonner.emilkowal.ski/)，以及 `clsx`、`class-variance-authority`、`tailwind-merge` 等组件与工具库。
+- 部分内置规则整理自 [V2Fly/domain-list-community](https://github.com/v2fly/domain-list-community)（[MIT 许可](deploy/licenses/v2fly-domain-list-community.txt)）；Windows 默认远程规则源来自 [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat/tree/meta/geo/geosite)。
 
-**TSUI 自身目前未声明独立的软件许可证。** 上游和依赖的许可仅适用于各自的内容。Yamabiko 与 Tsubasa 采用 [PolyForm Noncommercial 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0)，源码可见，使用、修改和分发受非商业用途等条款限制。商业使用请联系上游权利人另行取得授权。
+**TSUI 自身目前未声明独立的软件许可证，默认保留所有权利。** 上游和第三方依赖的许可仅适用于各自的内容：Yamabiko、Tsubasa 及其 Fork 采用 [PolyForm Noncommercial 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0)，源码可见，使用、修改和分发受非商业用途等条款限制，商业使用请联系上游权利人另行取得授权。Web 面板使用的第三方组件分别采用 MIT、ISC、Apache-2.0 等许可证，版权归各自作者所有。
 
-分发包含上述上游软件的副本时，请随附许可条款或其网址，保留以下原始声明和适用的第三方许可。Windows 包中的相关文件位于 `licenses/` 和 `THIRD_PARTY_NOTICES.txt`。
+再分发本软件或包含上述上游、第三方组件的副本时，请随附相应许可条款或其网址，并保留以下原始声明及适用的第三方声明。Windows 包中的相关许可文件位于 `licenses/` 和 `THIRD_PARTY_NOTICES.txt`。
 
 ```text
 Required Notice: Copyright 2026 AFK-in-RL (https://github.com/AFK-in-RL)

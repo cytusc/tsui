@@ -88,7 +88,72 @@ fn notices(target: &str) -> Result<Vec<u8>> {
         text += "\n--- Rust standard library ---\n";
         text += &fs::read_to_string(rust.join(name))?
     }
+    web_notices(&mut text)?;
     Ok(text.into_bytes())
+}
+fn web_notices(text: &mut String) -> Result<()> {
+    let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
+    let listed = output(
+        npm,
+        &[
+            "--prefix",
+            "web",
+            "ls",
+            "--omit=dev",
+            "--all",
+            "--parseable",
+        ],
+    )
+    .map_err(|e| format!("npm ls failed while collecting Web panel licenses: {e}"))?;
+    let root = fs::canonicalize("web")?;
+    let mut dirs = BTreeSet::new();
+    for line in listed
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        let dir = fs::canonicalize(line)?;
+        if dir != root {
+            dirs.insert(dir);
+        }
+    }
+    if dirs.is_empty() {
+        return Err("Missing Web panel dependencies (run npm --prefix web ci)".into());
+    }
+    for dir in dirs {
+        let mut licenses = BTreeSet::new();
+        for entry in fs::read_dir(&dir)? {
+            let p = entry?.path();
+            if p.is_file()
+                && ["license", "copying", "copyright", "notice"]
+                    .iter()
+                    .any(|s| {
+                        p.file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .to_lowercase()
+                            .starts_with(s)
+                    })
+            {
+                licenses.insert(p);
+            }
+        }
+        if licenses.is_empty() {
+            continue;
+        }
+        let rel = dir
+            .strip_prefix(&root)?
+            .to_string_lossy()
+            .replace('\\', "/");
+        for p in licenses {
+            text.push_str(&format!(
+                "\n--- web/{rel} / {} ---\n{}\n",
+                p.file_name().unwrap().to_string_lossy(),
+                fs::read_to_string(&p)?
+            ));
+        }
+    }
+    Ok(())
 }
 fn digest(p: &Path) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(fs::read(p)?)))
