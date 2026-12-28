@@ -10,6 +10,40 @@ from unittest.mock import patch
 from scripts import release
 
 
+class SyncTests(unittest.TestCase):
+    def test_fast_forward_main_with_and_without_worktree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dev, main, remote = root / 'dev', root / 'main', root / 'remote.git'
+            git = release.git
+            git(root, 'init', '-q', '--bare', str(remote))
+            git(root, 'init', '-q', '-b', 'dev', str(dev))
+            git(dev, 'remote', 'add', 'origin', str(remote))
+            git(dev, 'config', 'user.name', 'Release test')
+            git(dev, 'config', 'user.email', 'release@example.invalid')
+            git(dev, 'commit', '-qm', 'base', '--allow-empty')
+            git(dev, 'branch', 'main')
+            git(dev, 'push', '-q', 'origin', 'main')
+            for checked_out in (False, True):
+                before = git(remote, 'rev-parse', 'main')
+                git(dev, 'commit', '-qm', 'candidate', '--allow-empty')
+                sha = git(dev, 'rev-parse', 'dev')
+                candidates = [('tsui', 'v1.0.0', sha, dev, 'origin', None)]
+                refs = [(sha, sha), (before, sha)]
+                if checked_out:
+                    git(dev, 'worktree', 'add', '-q', str(main), 'main')
+                    note = main / 'untracked'
+                    note.touch()
+                    with patch.object(release, 'remote_refs', side_effect=refs), self.assertRaises(ValueError):
+                        release.sync_main(candidates)
+                    self.assertEqual(git(remote, 'rev-parse', 'main'), before)
+                    note.unlink()
+                with patch.object(release, 'remote_refs', side_effect=refs):
+                    release.sync_main(candidates)
+                self.assertEqual(git(dev, 'rev-parse', 'main'), sha)
+                self.assertEqual(git(remote, 'rev-parse', 'main'), sha)
+
+
 class ReleaseTests(unittest.TestCase):
     def setUp(self):
         self.serv = '1' * 40
@@ -59,10 +93,30 @@ class ReleaseTests(unittest.TestCase):
 
     def test_resume_partially_published_pair(self):
         self.remote_refs.side_effect = [(self.serv, self.serv), (self.client, None)]
-        self.invoke('--publish')
+        with patch.object(release, 'sync_main') as sync:
+            self.invoke('--publish')
+        sync.assert_called_once()
+        self.assertEqual([row[2] for row in sync.call_args.args[0]], [self.serv, self.client])
         self.git.assert_called_once()
         self.assertEqual(self.git.call_args.args[1:], ('push', '--no-follow-tags', 'personal', f'{self.client}:refs/tags/{self.tag}'))
         self.assertEqual([c.args[0] for c in self.verify.call_args_list], ['tsubasa', 'yamabiko'])
+
+    def test_second_bad_archive_prevents_sync(self):
+        self.verify.side_effect = [None, ValueError('corrupt client')]
+        with patch.object(release, 'sync_main') as sync, self.assertRaises(SystemExit):
+            self.invoke('--publish')
+        sync.assert_not_called()
+
+    def test_dev_moved_before_sync(self):
+        self.remote_refs.side_effect = [(self.client, self.serv)]
+        with self.assertRaisesRegex(ValueError, 'dev'):
+            release.sync_main([('tsubasa', self.tag, self.serv, Path('.'), 'personal', None)])
+        self.git.assert_not_called()
+
+    def test_tsui_checks_dev_ci(self):
+        with patch.object(sys, 'argv', ['release', '--tsui', 'v0.2.11']):
+            release.main()
+        self.check_ci.assert_called_once_with('tsui', 'dev', self.serv)
 
     def test_verify_uses_historical_tag_without_local_checkout(self):
         self.remote_refs.side_effect = [('3' * 40, self.serv), ('4' * 40, self.client)]

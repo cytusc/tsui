@@ -97,12 +97,12 @@ python -m scripts.prepare_deploy server-amd64 --kernel v313.05-perf.3 --output d
 
 1. 从两个 Go 仓库的 `dev` 准备候选，先确定 Tsubasa 提交，再将该完整提交号写入 Yamabiko 的 `transport.lock`。两个 `upstream.version`、`go.work.perf9` 的替换版本和两个 `custom-build.yml` 的候选版本应对齐。新版本使用未发布的标签，避免把候选文件当成已有正式版。
 2. 两个仓库分别推送到 `personal/dev` 后下载对应 Actions 产物。对各自目录执行 `sha256sum -c SHA256SUMS-<版本>`，核实两份 `commits.txt` 中的 `transport` 都等于选定的 Tsubasa 提交。Yamabiko 应有 Linux AMD64、ARM64 和 Windows AMD64 包，Tsubasa 应有两个 Linux 包。不要整体上传本机 `dist`。
-3. 完成双端互联、吞吐、长尾和回退验收。TSUI 的 `Cargo.toml`、`Cargo.lock` 和 `CHANGELOG.md` 使用同一版本，推送已验收提交至 `origin/main` 并等待 CI 成功。
-4. 将实际待发标签填入下面的变量。默认只检查，确认候选后再执行带 `--publish` 的命令。脚本不提交工作区、不推送分支，也不会强制覆盖已有标签。
+3. 完成双端互联、吞吐、长尾和回退验收。TSUI 的 `Cargo.toml`、`Cargo.lock` 和 `CHANGELOG.md` 使用同一版本，将候选提交推送至 `origin/dev` 并等待 CI 成功。
+4. 将实际待发标签填入下面的变量。默认只检查，确认候选后再执行带 `--publish` 的命令。脚本不提交工作区，不覆盖已有标签。
 
 ```sh
 # 替换为本次尚未发布的标签
-perf=v313.05-perf.4
+perf=v313.05-perf.5
 ui=v0.2.12
 python -m scripts.release --perf "$perf" --tsui "$ui"
 python -m scripts.release --perf "$perf" --tsui "$ui" --publish
@@ -110,8 +110,10 @@ python -m scripts.release --perf "$perf" --tsui "$ui" --publish
 
 脚本先检查全部候选的工作区、远端分支、候选构建和版本绑定，再依次推送 Tsubasa、Yamabiko、TSUI 标签。Go 仓库只向 `personal` 的 `cytusc` 项目推送。每仓等待正式附件最长 30 分钟，下载核验通过后才继续。任何一步失败即停止，已发布的标签保留。修复网络或构建后可以用相同命令继续，指向同一提交的标签会跳过推送。提交已变更时使用新的版本号。
 
+全部所选附件验收通过后，`--publish` 再次核对远端 `dev` 和标签，逐仓将远端和本地 `main` 快进到验收提交。若 `main` 有独有提交，先将它合入 `dev` 并重新验收。跨仓库更新无法原子完成，部分成功时可在候选未变的前提下重跑。`--verify` 始终只读。独立实验仓库 tsu-lab 采用相同分支约定，单独验收和同步，不参与三仓发版。
+
 复核已有版本只需下面一条命令。它从远端标签取提交，不依赖本地候选状态。会检查各仓附件清单、GitHub SHA256、包内核版本标记、两端 `commits.txt`、校验文件和 TSUI 签名更新清单。安装器的 SHA256 来自同一发布渠道，更新清单签名覆盖两个平台归档。
 
 ```sh
-python -m scripts.release --verify --perf v313.05-perf.3 --tsui v0.2.11
+python -m scripts.release --verify --perf v313.05-perf.4 --tsui v0.2.11
 ```

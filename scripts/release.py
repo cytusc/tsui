@@ -1,4 +1,4 @@
-"""Check candidates, push only release tags, and verify the published files."""
+"""Check dev candidates, verify releases, then fast-forward main."""
 import argparse
 import json
 import re
@@ -164,13 +164,36 @@ def verify(repo, tag, sha, transport, wait=False):
     print(f'{repo} {tag} 已验收 {len(files)} 个附件')
 
 
+def sync_main(candidates):
+    ready = []
+    for repo, tag, sha, path, remote, _ in candidates:
+        require(remote_refs(repo, tag, 'dev') == (sha, sha), f'{repo} 的 dev 或标签已变化，停止同步')
+        main, _ = remote_refs(repo, tag, 'main')
+        require(main, f'{repo} 缺少远端 main')
+        require(git(path, 'rev-parse', 'refs/heads/dev') == sha, f'{repo} 本地 dev 已变化')
+        for base in (main, 'refs/heads/main'):
+            git(path, 'merge-base', '--is-ancestor', base, sha)
+        tree = git(path, 'for-each-ref', '--format=%(worktreepath)', 'refs/heads/main')
+        if tree:
+            require(git(tree, 'branch', '--show-current') == 'main' and not git(tree, 'status', '--porcelain'),
+                    f'{repo} 的 main 工作区不可用或存在改动')
+        ready.append((repo, path, remote, sha, tree))
+    for repo, path, remote, sha, tree in ready:
+        git(path, 'push', '--no-follow-tags', remote, f'{sha}:refs/heads/main')
+        if tree:
+            git(tree, 'merge', '--ff-only', '--no-overwrite-ignore', sha)
+        else:
+            git(path, 'fetch', '--no-tags', '.', f'{sha}:refs/heads/main')
+        print(repo, 'main 已同步至', sha, flush=True)
+
+
 def main():
-    parser = argparse.ArgumentParser(description='核对发布候选。默认只读，使用 --publish 推送新标签并验包')
+    parser = argparse.ArgumentParser(description='核对 dev 候选。默认只读，--publish 验包后快进 main')
     parser.add_argument('--perf', help='双端性能版标签，例如 v313.05-perf.3')
     parser.add_argument('--tsui', help='TSUI 标签，例如 v0.2.11')
     parser.add_argument('--kernels', type=Path, default=ROOT.parent / 'tsu-perf-310.34' / 'dev', help='两个 Go 仓库的父目录')
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--publish', action='store_true', help='发布已通过 CI 的候选并核验附件')
+    mode.add_argument('--publish', action='store_true', help='发布已通过 CI 的候选，全部验包后快进各仓 main')
     mode.add_argument('--verify', action='store_true', help='只核验已有正式版，不要求本地检出对应版本')
     args = parser.parse_args()
     if not (args.tsui or args.perf):
@@ -188,7 +211,8 @@ def main():
         for repo, tag in selected:
             if not tag:
                 continue
-            path, branch, remote = (ROOT, 'main', 'origin') if repo == 'tsui' else (args.kernels / repo, 'dev', 'personal')
+            path, remote = (ROOT, 'origin') if repo == 'tsui' else (args.kernels / repo, 'personal')
+            branch = 'dev'
             tip, existing = remote_refs(repo, tag, branch)
             sha = existing if args.verify else tip
             require(sha, f'{repo} 缺少对应的远端标签或分支')
@@ -205,6 +229,8 @@ def main():
                 git(path, 'push', '--no-follow-tags', remote, f'{sha}:refs/tags/{tag}')
             if args.verify or args.publish:
                 verify(repo, tag, sha, transport, wait=args.publish)
+        if args.publish:
+            sync_main(candidates)
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError, zipfile.BadZipFile) as exc:
         parser.exit(1, f'发布检查失败：{exc}\n')
 

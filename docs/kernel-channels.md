@@ -1,6 +1,13 @@
 # 内核与发行渠道
 
-TSUI 的 main 是稳定线，dev 集成双渠道管理。客户端源码来自 cytusc/yamabiko，传输库和服务端来自 cytusc/tsubasa。保留两个 Fork 的 origin 指向上游，向 personal 推送。稳定版以通过验收的标签为准。
+TSUI、Yamabiko、Tsubasa 和独立实验项目 tsu-lab 均以 `main` 作为稳定分支和 GitHub 默认首页，日常开发、测试及性能优化在 `dev` 进行。正式版本和回退使用对应标签。两个 Go Fork 的 `origin` 指向上游，仅向 `personal` 推送。
+
+| v313.05-perf.4 | 发布提交 |
+| --- | --- |
+| Yamabiko | `cce0a6b123a26ff694881beece055f714dafd7ec` |
+| Tsubasa | `b8c6a203575eb6b65ea6c653f062c14095f0443e` |
+
+`perf.4` 增加严格触发的服务端自适应 FEC。同步分支时保留了两个仓库原有首页的提交历史，合并后的源码与各自发布标签一致。
 
 | v313.05-perf.3 | 提交 |
 | --- | --- |
@@ -42,7 +49,7 @@ Windows 打包默认获取官方最新稳定版归档并校验 GitHub 发布的 
 
 ## 传输开关
 
-在进程启动前设置 TSU_DISABLE，用逗号分隔。默认沿用 perf.9 的增强行为。guard 关闭发送预算，interactive 关闭短流优先，yield 禁止预测性修复让位，credit 恢复原信用反馈时机，history 恢复初始化时绑定历史。all 关闭上述五项，不影响取消流和诊断代码。性能对照仍须保留原版程序。未知值会阻止进程启动。TSU_PERF6=1 配合详细日志开启诊断。
+进程启动前可用 `TSU_DISABLE` 指定要关闭的优化，多个名称用逗号分隔。`guard` 关闭发送预算，`interactive` 关闭短流优先，`yield` 禁止预测性修复让位，`credit` 恢复原信用反馈时机，`history` 关闭初始化时的历史绑定。从 `v313.05-perf.4` 起，`adaptive-fec` 可单独关闭自适应分组，基础纠错仍生效。`all` 关闭当前版本支持的全部六项优化，不影响取消流和诊断代码。旧版不识别 `adaptive-fec`，回退前须移除该选项，否则无法启动。性能对照仍须保留原版程序。`TSU_PERF6=1` 配合详细日志开启诊断。
 
 ## 开发与发布
 
