@@ -292,6 +292,7 @@ active = "loopback"
             Some("tsubasa://temporary%2520@127.0.0.1:39461#loopback")
         );
         assert_eq!(nodes.len(), 2);
+        assert_eq!(projection.proxy_address, "127.0.0.1:19360".parse().unwrap());
         assert!(project(&format!("{raw}\n[obfs]\nenabled = true"), control, "").is_err());
         assert!(project(&format!("{raw}\nlook = \"quic\""), control, "").is_err());
         let server = "mode = \"proxy\"\npassword = \"temporary\"\nserver = \"127.0.0.1:39461\"";
