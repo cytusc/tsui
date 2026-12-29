@@ -292,7 +292,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const versionChanged = Boolean(seenVersion.current && s.version && seenVersion.current !== s.version)
           if (s.version) seenVersion.current = s.version
           if (nextPilot !== pilotRef.current || versionChanged || runtimeChanged) {
-            if (nextPilot !== pilotRef.current || versionChanged) measurements.current.clear()
+            measurements.current.clear()
             pilotRef.current = nextPilot
             setPilot(nextPilot)
             kernelGeneration.current++
@@ -608,6 +608,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (probeInFlight.current && !force) return probeInFlight.current
     if (force) {
       invalidateProbes()
+      measurements.current.clear()
       lastGood.current.clear()
       setProbedAt('')
       setProbedAtMs(0)
@@ -642,12 +643,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const worker = async () => {
             while(valid() && cursor < work.length) {
               const {node,index} = work[cursor++]
-              setNodes(prev => prev.map(n => n.name===node.name ? {...n, measuring:true} : n))
+              setNodes(prev => prev.map(n => n.name===node.name && n.id===node.id ? {...n, measuring:true} : n))
               let result: api.NodeInfo | undefined
               try { result = await api.probeLab(index,node.id) } catch { /* control unavailable */ }
               if (!valid()) return
               const measured = result?.name===node.name ?  finalizeNode({...node,...result},lastGood.current) : {...node,reason:'暂不支持检测'}
-              if (node.id && measured.ok) measurements.current.set(node.id,{time:Date.now(),node:measured})
+              if (node.id) {
+                if (measured.ok) measurements.current.set(node.id,{time:Date.now(),node:measured})
+                else measurements.current.delete(node.id)
+              }
               setNodes(prev => prev.map(n => n.name===node.name && n.id===node.id ? measured : n))
               if (!target) setProbeProgress({round:++done,total:work.length})
             }

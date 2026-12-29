@@ -44,7 +44,8 @@ impl Pilot {
             .and_then(|p| p.child.try_wait().ok().flatten())
         {
             self.error = Some(format!("TsuLab 已退出（退出状态 {exit}）"));
-            self.process = None;
+            // Keep the Job alive while the network helper handles kernel EOF.
+            // stop() verifies release before a subsequent switch.
         }
         self.process.as_ref().filter(|p| p.online())
     }
@@ -93,6 +94,13 @@ fn plan(shared: &Shared, active: &str) -> Result<Plan, String> {
     )
 }
 
+pub(super) fn running_mode(shared: &Shared) -> Option<(bool, bool)> {
+    let mut state = shared.pilot.lock().expect("pilot state");
+    let process = state.online()?;
+    let status = lab_process::read(&lab_process::agent(), &process.base, "status").ok()?;
+    Some((process.plan.tun(), status["udp_targets"] == true))
+}
+
 pub(super) fn selected(shared: &Shared) -> bool {
     shared.pilot.lock().expect("pilot state").selected.lab()
 }
@@ -113,12 +121,26 @@ pub(super) fn auto_start(shared: &Shared) -> Result<(), String> {
         if std::net::TcpListener::bind(legacy_address(shared)?).is_err() {
             return Err("Yamabiko 控制地址已有实例，请先关闭该实例".into());
         }
+        state.stop()?;
         let process = plan(shared, &state.selected.active)?.launch(&exe(shared))?;
         state.process = Some(process);
         Ok(())
     })();
     state.error = result.as_ref().err().cloned();
     result
+}
+
+pub(super) fn tun_available(path: &Path) -> Result<(), String> {
+    if std::env::var("TSULAB_ISOLATED_TUN").as_deref() != Ok("1") {
+        return Err("受管 TUN 尚待隔离 Windows 网络验收，仅限专用测试环境".into());
+    }
+    if !super::is_elevated() {
+        return Err("受管 TUN 需要管理员权限".into());
+    }
+    if !path.with_file_name("wintun.dll").is_file() {
+        return Err("TsuLab 同目录缺少 wintun.dll".into());
+    }
+    Ok(())
 }
 
 pub(super) fn activate(shared: &Shared) -> Result<(), String> {
@@ -130,19 +152,33 @@ pub(super) fn activate(shared: &Shared) -> Result<(), String> {
         return auto_start(shared);
     }
     let legacy_listening = std::net::TcpListener::bind(legacy_address(shared)?).is_err();
-    if legacy_listening && super::probe_tun(&shared.base) {
-        return Err("请先关闭 TUN 并将配置设为代理模式，再切换至 TsuLab".into());
-    }
+
     let mut selection = shared.pilot.lock().expect("pilot state").selected.clone();
     let attempt = (|| {
-        let plan = plan(shared, &selection.active)?;
-        let live_version = if legacy_listening {
-            lab_process::read(super::probe_agent(), &shared.base, "status")
-                .ok()
-                .and_then(|status| status["version"].as_str().map(str::to_owned))
-        } else {
-            None
-        };
+        let fields = legacy_listening
+            .then(|| super::kernel_fields(&shared.base))
+            .flatten();
+        if legacy_listening && fields.is_none() {
+            return Err("无法确认原内核运行模式，保持现状".into());
+        }
+        let active = fields
+            .as_ref()
+            .and_then(|v| v["active"].as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&selection.active);
+        let plan = plan(shared, active)?;
+        if fields
+            .as_ref()
+            .is_some_and(|v| super::is_tun(v) != plan.tun())
+        {
+            return Err("当前内核与配置文件模式不一致，保持现状".into());
+        }
+        let live_version = legacy_listening
+            .then(|| super::kernel_status_version(&shared.base))
+            .flatten();
+        if legacy_listening && live_version.is_none() {
+            return Err("无法确认原内核版本，保持现状".into());
+        }
         let legacy_version = live_version.unwrap_or_else(|| {
             shared
                 .core
@@ -151,6 +187,7 @@ pub(super) fn activate(shared: &Shared) -> Result<(), String> {
                 .map(|tag| tag.trim().to_owned())
                 .unwrap_or_default()
         });
+        let plan_tun = plan.tun();
         let was_running = stop_legacy(shared)?;
         if legacy_listening && !was_running {
             return Err("Yamabiko 控制地址已由其他实例占用，请先关闭该实例".into());
@@ -172,16 +209,33 @@ pub(super) fn activate(shared: &Shared) -> Result<(), String> {
                 state.process = Some(process);
                 Ok(())
             }
-            Err(error) if was_running => match start_legacy(shared) {
-                Ok(()) => Err(format!("{error}，已恢复切换前运行的 Yamabiko")),
-                Err(restore) => {
-                    let cleanup = stop_legacy(shared).err();
-                    Err(format!(
-                        "{error}，原 Yamabiko 恢复失败：{restore}{}",
-                        cleanup.map_or_else(String::new, |stop| format!("，{stop}"))
-                    ))
+            Err(error) if was_running => {
+                if plan_tun {
+                    lab_process::verify_released(&exe(shared))
+                        .map_err(|cleanup| format!("{error}，{cleanup}"))?;
                 }
-            },
+                match start_legacy(shared).and_then(|_| {
+                    let version =
+                        super::kernel_status_version(&shared.base).ok_or("无法确认恢复后的版本")?;
+                    let fields =
+                        super::kernel_fields(&shared.base).ok_or("无法确认恢复后的模式")?;
+                    verify_restore(
+                        &selection.legacy_version,
+                        plan_tun,
+                        &version,
+                        super::is_tun(&fields),
+                    )
+                }) {
+                    Ok(()) => Err(format!("{error}，已恢复切换前运行的 Yamabiko")),
+                    Err(restore) => {
+                        let cleanup = stop_legacy(shared).err();
+                        Err(format!(
+                            "{error}，原 Yamabiko 恢复失败：{restore}{}",
+                            cleanup.map_or_else(String::new, |stop| format!("，{stop}"))
+                        ))
+                    }
+                }
+            }
             Err(error) => Err(error),
         }
     })();
@@ -196,6 +250,25 @@ fn legacy_address(shared: &Shared) -> Result<std::net::SocketAddr, String> {
         .unwrap_or(&shared.base)
         .parse()
         .map_err(|_| "Yamabiko 控制地址无效".into())
+}
+
+fn verify_restore(
+    expected: &str,
+    tun: bool,
+    version: &str,
+    actual_tun: bool,
+) -> Result<(), String> {
+    if version != expected || actual_tun != tun {
+        return Err("恢复后版本或运行模式与切换前不一致".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn managed_tun_restore_checks_actual_kernel() {
+    assert!(verify_restore("custom", true, "official", true).is_err());
+    assert!(verify_restore("custom", true, "custom", false).is_err());
+    assert!(verify_restore("custom", true, "custom", true).is_ok());
 }
 
 fn start_legacy(shared: &Shared) -> Result<(), String> {
@@ -233,8 +306,11 @@ fn stop_legacy(shared: &Shared) -> Result<bool, String> {
 
 fn preflight_legacy(shared: &Shared) -> Result<(), String> {
     let raw = super::read_kernel_config(config(shared)?)?;
-    if !crate::config::has_endpoints(&raw)? || !crate::config::is_proxy_config(&raw) {
-        return Err("切回前请确认原 Yamabiko 配置仍为有效的代理模式".into());
+    if !crate::config::has_endpoints(&raw)? {
+        return Err("原 Yamabiko 配置缺少节点".into());
+    }
+    if !crate::config::is_proxy_config(&raw) && !super::is_elevated() {
+        return Err("恢复 Yamabiko TUN 需要管理员权限，当前内核保持不变".into());
     }
     let _port = std::net::TcpListener::bind(legacy_address(shared)?)
         .map_err(|_| "Yamabiko 控制地址不可用或已被占用")?;
@@ -316,17 +392,54 @@ pub(super) fn restart(shared: &Shared) -> Result<(), String> {
     }
 }
 
+pub(super) fn configured_mode(shared: &Shared) -> Result<&'static str, String> {
+    let doc = offline::managed_source(config(shared)?)?
+        .parse()
+        .map_err(|_| "无法读取运行模式")?;
+    lab::mode(&doc)
+}
+
+pub(super) fn tun_entry(shared: &Shared) -> Result<(), String> {
+    let doc = offline::managed_source(config(shared)?)?
+        .parse()
+        .map_err(|_| "无法读取分流配置")?;
+    lab::tun_policy(&doc)?;
+    tun_available(&exe(shared))
+}
+
+pub(super) fn preview(shared: &Shared) -> Result<Value, String> {
+    let path = config(shared)?;
+    let doc = offline::managed_source(path)?
+        .parse()
+        .map_err(|_| "无法读取节点")?;
+    let exe = exe(shared);
+    let catalog = lab::catalog(&doc, |entries| {
+        Ok(lab_process::inspect(&exe, entries).unwrap_or_default())
+    })?;
+    Ok(json!({"nodes":catalog.nodes,"provider":offline::provider(path)?}))
+}
+
 pub(super) fn snapshot(shared: &Shared) -> Value {
+    let mode = configured_mode(shared);
+    let blocked = match &mode {
+        Ok("proxy") => None,
+        Ok(_) => tun_entry(shared).err(),
+        Err(error) => Some(error.clone()),
+    };
     let path = exe(shared);
     let installed = path.is_file();
     let version = installed.then(|| lab_process::version(&path)).transpose();
     let mut state = shared.pilot.lock().expect("pilot state");
     let running = state.online().map(|p| p.plan.version.clone());
+    let status = state
+        .online()
+        .and_then(|p| lab_process::read(&lab_process::agent(), &p.base, "status").ok())
+        .unwrap_or_default();
     json!({"id":lab::ID,"selected":state.selected.lab(),"running":running.is_some(),
         "running_version":running,"installed":installed,"version":version.as_ref().ok().and_then(|v| v.as_ref()),
-        "mode":"proxy","error":state.error.as_ref().or_else(|| version.as_ref().err()),
+        "mode":mode.as_ref().ok(),"blocked":blocked,"error":state.error.as_ref().or_else(|| version.as_ref().err()),
         "legacy_version":state.selected.legacy_version,
-        "capabilities":{"http_connect":true,"socks5":true,"tcp_targets":true,"udp_targets":false,"tun":false,"system_proxy":false,"gateway":false,"rules":false,"logs":false}})
+        "capabilities":{"http_connect":true,"socks5":true,"tcp_targets":true,"udp_targets":status["udp_targets"]==true,"tun":status["tun"]==true,"system_proxy":false,"gateway":false,"rules":false,"logs":false}})
 }
 
 pub(super) fn probe(shared: &Shared, index: usize, id: Option<&str>) -> Result<Value, String> {
@@ -379,7 +492,9 @@ pub(super) fn get(shared: &Shared, route: &str, details: bool) -> Option<Result<
             return Err("未知的 TsuLab 面板接口".into());
         }
         if route == "nodes" && state.online().is_none() {
-            return offline::node_list(config(shared)?);
+            drop(state);
+            let mut data = preview(shared)?;
+            return Ok(if details { data } else { data["nodes"].take() });
         }
         let Some(process) = state.online() else {
             return if route == "status" {

@@ -21,7 +21,7 @@ type Runtime = {
   os: string
   arch: string
   installed: Partial<Record<Channel, LocalKernel>>
-  pilot?: { selected: boolean; running: boolean; installed: boolean; mode: string; version?: string; running_version?: string; error?: string }
+  pilot?: { selected: boolean; running: boolean; installed: boolean; mode?: string; capabilities?: { udp_targets?: boolean }; blocked?: string; version?: string; running_version?: string; error?: string }
 }
 type Target = LocalKernel & { channel: Channel; from: string }
 const read = (signal?: AbortSignal) => request<Runtime>('kernel', undefined, signal)
@@ -35,8 +35,13 @@ export function KernelManager({ disabled }: { disabled: boolean }) {
   const [checking, setChecking] = useState<Channel>()
   const [target, setTarget] = useState<Target>()
   const [message, setMessage] = useState('')
+  const [preview, setPreview] = useState<{
+    nodes: { name: string; protocol: string; subscribed: boolean; supported: boolean; reason?: string }[]
+    provider: { configured: boolean; nodes: number; updated: string }
+  }>()
+  const [previewError, setPreviewError] = useState('')
   const pilotRuntime = runtime?.pilot
-  const pilotUnavailable = !pilotRuntime || (!pilotRuntime.running && (!pilotRuntime.installed || !pilotRuntime.version))
+  const pilotUnavailable = !pilotRuntime || (!pilotRuntime.running && (!pilotRuntime.installed || !pilotRuntime.version || !!pilotRuntime.blocked))
   useEffect(() => {
     if (selecting) return
     const controller = new AbortController()
@@ -180,8 +185,30 @@ export function KernelManager({ disabled }: { disabled: boolean }) {
           </div>
           <div className="mt-0.5 text-[11.5px] text-muted-foreground">
             {pilotRuntime ? (pilotRuntime.installed ? `已侧载 ${pilotRuntime.version ?? ''}` : '将 tsu-lab.exe 放到 TSUI 同目录') : '状态未知'}
-                  {' · 回环代理 · TCP 目标 · '}{pilotRuntime?.version === '0.1.2' ? '基础 Tsubasa' : '实验性多协议出站'}
+            {pilotRuntime?.mode && (pilotRuntime.mode === 'adapter' ? ' · 当前配置 TUN' : ' · 当前配置代理')}
+            {' · TCP · '}{pilotRuntime?.running ? (pilotRuntime.capabilities?.udp_targets ? 'UDP 可用' : '当前节点不支持 UDP') : 'UDP 取决于节点'}
           </div>
+          {pilotRuntime?.blocked && <p className="text-xs text-destructive">{pilotRuntime.blocked}</p>}
+          {pilotRuntime && <details className="mt-1 text-xs" onToggle={async event => {
+            if (!event.currentTarget.open) return
+            setPreview(undefined)
+            setPreviewError('')
+            try {
+              setPreview(await request<NonNullable<typeof preview>>('kernel?preview=lab'))
+            } catch {
+              setPreviewError('无法读取本地节点和订阅信息')
+            }
+          }}>
+            <summary className="cursor-pointer">查看节点、协议兼容性和订阅</summary>
+            {!preview ? (previewError || '读取中…') : <>
+              <p>共 {preview.nodes.length} 个节点 · {preview.provider.configured ? '已配置订阅' : '未配置订阅'} · 订阅节点 {preview.provider.nodes} {preview.provider.updated}</p>
+              <ul className="max-h-52 overflow-auto">
+                {preview.nodes.map((node, i) => <li key={i} className="break-all py-1">
+                  {node.name} · {node.protocol} · {node.subscribed ? '订阅' : '手动'} · {node.supported ? '协议兼容' : node.reason || '参数不兼容'}
+                </li>)}
+              </ul>
+            </>}
+          </details>}
           {pilotRuntime?.error && <p className="text-xs text-destructive">{pilotRuntime.error}</p>}
         </div>
         <Button size="sm" disabled={disabled || runtime?.busy || selecting || !!checking || !!target || !!selection || pilotUnavailable}
@@ -192,7 +219,7 @@ export function KernelManager({ disabled }: { disabled: boolean }) {
       <ConfirmDialog open={!!selection} onOpenChange={open => { if (!open && !selecting) setSelection(undefined) }}
         title={selection === 'stop' ? '停止 TsuLab' : '确认更换或启动内核'}
         confirmLabel={selection === 'stop' ? '停止' : '继续'} onConfirm={select}
-            description="操作可能短暂中断连接。TsuLab 要求代理模式与兼容节点。" />
+            description="操作可能短暂中断连接。切换前会检查运行模式和所选节点。" />
       <ListFoot><span role="status">{message || (!runtime ? '未获取内核状态，请确认已连接并刷新页面。' : !runtime.managed
         ? '当前为外部内核，请通过托盘或受管网关切换。' : '已安装的内核可离线切换，配置和分流保持不变。')}</span></ListFoot>
       <ConfirmDialog open={!!target} onOpenChange={open => { if (!open) setTarget(undefined) }}

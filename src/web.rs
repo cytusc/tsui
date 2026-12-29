@@ -674,6 +674,10 @@ fn get(
 ) -> ResultJson {
     #[cfg(any(windows, target_os = "linux"))]
     if route == "kernel" {
+        #[cfg(windows)]
+        if local.is_some() && query(url, "preview").as_deref() == Some("lab") {
+            return crate::tray::pilot_preview();
+        }
         let snapshot = crate::kernel::snapshot(base, local.is_some());
         #[cfg(windows)]
         if local.is_some()

@@ -27,6 +27,73 @@ pub struct Projection {
     pub proxy_address: SocketAddr,
 }
 
+pub fn tun_policy(input: &DocumentMut) -> Result<(), String> {
+    for key in ["rules", "dns", "tun-addr", "gateway"] {
+        if input
+            .get(key)
+            .is_some_and(|v| !v.as_array().is_some_and(Array::is_empty))
+        {
+            return Err(format!("TsuLab TUN 无法继承 {key}，保留原内核"));
+        }
+    }
+    for section in ["route", "apps", "names", "streams"] {
+        let Some(table) = input.get(section) else {
+            continue;
+        };
+        for (key, item) in table
+            .as_table_like()
+            .ok_or_else(|| format!("{section} 格式无效"))?
+            .iter()
+        {
+            let supported = match (section, key) {
+                ("route", "direct") => item
+                    .as_array()
+                    .is_some_and(|a| a.iter().all(|v| v.as_str().is_some())),
+                ("route", "rules") | ("apps", "direct") => {
+                    item.as_array().is_some_and(Array::is_empty)
+                }
+                ("route", "refresh") => true,
+                ("route", "ipv6") => item.as_str() == Some("direct"),
+                ("route", "china-direct") => item.as_bool() == Some(false),
+                ("names", "enabled") => item.as_bool() == Some(true),
+                _ => false,
+            };
+            if !supported {
+                return Err(format!(
+                    "TsuLab TUN 无法继承 {section}.{key} 分流策略，保留原内核"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn mode(input: &DocumentMut) -> Result<&'static str, String> {
+    let explicit = input
+        .get("mode")
+        .map(|v| v.as_str().ok_or("运行模式格式无效"))
+        .transpose()?;
+    if !matches!(explicit, None | Some("" | "adapter" | "proxy")) {
+        return Err("无法识别 Yamabiko 运行模式".into());
+    }
+    Ok(
+        if crate::config::is_proxy_mode(explicit, input.get("socks-listen").and_then(Item::as_str))
+        {
+            "proxy"
+        } else {
+            "adapter"
+        },
+    )
+}
+
+pub struct Catalog<'a> {
+    pub nodes: Vec<Value>,
+    names: Vec<String>,
+    urls: Array,
+    managed: bool,
+    legacy_default: Option<&'a str>,
+}
+
 #[cfg(test)]
 pub fn project(raw: &str, control: SocketAddr, active: &str) -> Result<Projection, String> {
     project_with(raw, control, active, |_| Ok(vec![]))
@@ -42,9 +109,7 @@ pub fn project_with(
     let input = raw
         .parse::<DocumentMut>()
         .map_err(|_| "Yamabiko 配置不是有效的 TOML")?;
-    if !crate::config::is_proxy_config(raw) {
-        return Err("TsuLab 试点仅支持代理模式，请先将 Yamabiko 配置为代理模式".into());
-    }
+    let mode = mode(&input)?;
     let listen = input
         .get("socks-listen")
         .and_then(Item::as_str)
@@ -61,6 +126,73 @@ pub fn project_with(
     {
         return Err("TsuLab 需要不同的回环代理与 IPv4 控制地址".into());
     }
+    let Catalog {
+        nodes,
+        names,
+        urls,
+        managed,
+        legacy_default,
+    } = catalog(&input, inspect)?;
+    let previous = input
+        .get("active")
+        .and_then(Item::as_str)
+        .unwrap_or_default();
+    let active = if active.is_empty() { previous } else { active };
+    let selected = |key: &str| {
+        nodes
+            .iter()
+            .find(|node| node["supported"] == true && node["id"] == key)
+            .and_then(|node| node["name"].as_str())
+    };
+    let active = if let Some(id) = active.strip_prefix("@tsui:") {
+        selected(id).ok_or("所选节点已变化，请重新选择")?
+    } else {
+        active
+    };
+    let current = if active.is_empty() {
+        names
+            .iter()
+            .find(|name| Some(name.as_str()) == legacy_default)
+            .or_else(|| names.first())
+            .ok_or("没有可用于 TsuLab 的兼容节点")?
+    } else {
+        names
+            .iter()
+            .find(|name| name.as_str() == active)
+            .ok_or("TsuLab 当前节点已不可用，请重新选择节点")?
+    };
+    let mut config = DocumentMut::new();
+    config["mode"] = value(mode);
+    if mode == "adapter" {
+        tun_policy(&input)?;
+        config["managed-adapter"] = value(true);
+        if let Some(direct) = input.get("route").and_then(|r| r.get("direct")) {
+            config["managed-direct"] = direct.clone();
+        }
+        for key in ["tun", "tun-mtu"] {
+            if let Some(item) = input.get(key) {
+                config[key] = item.clone();
+            }
+        }
+    }
+    config["socks-listen"] = value(listen.to_string());
+    config["control"] = value(control.to_string());
+    config["nodes"] = value(urls);
+    if managed {
+        config["managed-names"] = value(names.iter().map(String::as_str).collect::<Array>());
+    }
+    config["active"] = value(current.as_str());
+    Ok(Projection {
+        config,
+        nodes,
+        proxy_address: listen,
+    })
+}
+
+pub fn catalog(
+    input: &DocumentMut,
+    inspect: impl FnOnce(&[String]) -> Result<Vec<Value>, String>,
+) -> Result<Catalog<'_>, String> {
     let password = input
         .get("password")
         .and_then(Item::as_str)
@@ -335,52 +467,17 @@ pub fn project_with(
         }
         nodes.push(json!({"id":id,"name":label,"transport":kind,"protocol":kind,"supported":supported,"reason":reason,"subscribed":subscribed(uri),"ok":false,"rtt_ms":null}));
     }
-    let previous = input
-        .get("active")
-        .and_then(Item::as_str)
-        .unwrap_or_default();
-    let active = if active.is_empty() { previous } else { active };
-    let selected = |key: &str| {
-        nodes
-            .iter()
-            .find(|node| node["supported"] == true && node["id"] == key)
-            .and_then(|node| node["name"].as_str())
-    };
-    let active = if let Some(id) = active.strip_prefix("@tsui:") {
-        selected(id).ok_or("所选节点已变化，请重新选择")?
-    } else {
-        active
-    };
-    let current = if active.is_empty() {
-        names
-            .iter()
-            .find(|name| Some(name.as_str()) == legacy_default)
-            .or_else(|| names.first())
-            .ok_or("没有可用于 TsuLab 的兼容节点")?
-    } else {
-        names
-            .iter()
-            .find(|name| name.as_str() == active)
-            .ok_or("TsuLab 当前节点已不可用，请重新选择节点")?
-    };
-    let mut config = DocumentMut::new();
-    config["mode"] = value("proxy");
-    config["socks-listen"] = value(listen.to_string());
-    config["control"] = value(control.to_string());
-    config["nodes"] = value(urls);
-    if managed {
-        config["managed-names"] = value(names.iter().map(String::as_str).collect::<Array>());
-    }
-    config["active"] = value(current.as_str());
     if salt.is_some() {
         for node in &mut nodes {
             node["persistent"] = json!(true);
         }
     }
-    Ok(Projection {
-        config,
+    Ok(Catalog {
         nodes,
-        proxy_address: listen,
+        names,
+        urls,
+        managed,
+        legacy_default,
     })
 }
 
@@ -410,6 +507,41 @@ mod tests {
     }
 
     #[test]
+    fn managed_tun_policy() {
+        let raw = "mode='adapter'\nnodes=['tsubasa://fixture@127.0.0.1:443#A']\n[route]\ndirect=['10.0.0.0/8']";
+        let control = "127.0.0.1:19361".parse().unwrap();
+        let projected = project(raw, control, "A").unwrap();
+        assert_eq!(
+            projected.config["managed-direct"][0].as_str(),
+            Some("10.0.0.0/8")
+        );
+        assert!(
+            project(&format!("{raw}\nrules=['suffix,lan,direct']"), control, "A")
+                .err()
+                .unwrap()
+                .contains("route.rules")
+        );
+    }
+
+    #[test]
+    fn implicit_modes_and_offline_catalog() {
+        let raw = "tun = 'lab0'\ntun-mtu = 1400\nnodes = ['tsubasa://fixture@127.0.0.1:443#A']";
+        let control = "127.0.0.1:19361".parse().unwrap();
+        let adapter = project(raw, control, "A").unwrap();
+        assert_eq!(adapter.config["mode"].as_str(), Some("adapter"));
+        assert_eq!(adapter.config["tun"].as_str(), Some("lab0"));
+        assert_eq!(adapter.config["tun-mtu"].as_integer(), Some(1400));
+        let proxy = format!("{raw}\nsocks-listen = '127.0.0.1:19360'");
+        assert_eq!(
+            project(&proxy, control, "A").unwrap().config["mode"].as_str(),
+            Some("proxy")
+        );
+        assert!(project(raw, control, "missing").is_err());
+        let doc = raw.parse().unwrap();
+        assert_eq!(catalog(&doc, |_| Ok(vec![])).unwrap().nodes.len(), 1);
+    }
+
+    #[test]
     fn project_filters_protocols_and_preserves_explicit_selection() {
         let raw = r#"
 mode = "proxy"
@@ -429,7 +561,11 @@ nodes = ["tsubasa://127.0.0.1:22880#pilot", "tsubasa://127.0.0.1:22881?transport
             1
         );
         assert!(project(raw, port, "other").is_err());
-        assert!(project(&raw.replace("proxy", "adapter"), port, "pilot").is_err());
+        let tun = project(&raw.replace("proxy", "adapter"), port, "pilot").unwrap();
+        assert_eq!(tun.config["mode"].as_str(), Some("adapter"));
+        assert_eq!(tun.config["managed-adapter"].as_bool(), Some(true));
+        assert_eq!(tun.config["active"].as_str(), Some("pilot"));
+        assert!(project(&raw.replace("proxy", "bogus"), port, "pilot").is_err());
         assert_eq!(LABEL, "TsuLab（Rust · 实验性）");
     }
 

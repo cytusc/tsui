@@ -212,7 +212,7 @@ fn with_config<T>(
     f(&path)
 }
 
-fn inspect(exe: &Path, entries: &[String]) -> Result<Vec<Value>, String> {
+pub(super) fn inspect(exe: &Path, entries: &[String]) -> Result<Vec<Value>, String> {
     let payload = serde_json::to_vec(entries).map_err(|_| "节点序列化失败")?;
     pipe_nodes(exe, "--inspect-nodes", payload, Some(entries.len()))
 }
@@ -277,7 +277,66 @@ fn pipe_nodes(
         .ok_or("节点检查响应无效".into())
 }
 
+fn kernel_error(child: &mut Child, fallback: &str) -> String {
+    let mut text = String::new();
+    if let Some(pipe) = child.stderr.take() {
+        let _ = pipe.take(4096).read_to_string(&mut text);
+    }
+    text.lines()
+        .rev()
+        .find(|line| line.starts_with("tsu-lab: "))
+        .map_or_else(
+            || fallback.to_owned(),
+            |line| format!("{fallback}（{line}）"),
+        )
+}
+
+fn wait_network_job(job: &OwnedHandle) -> Result<(), String> {
+    use windows_sys::Win32::System::JobObjects::{
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
+        QueryInformationJobObject,
+    };
+    let deadline = Instant::now() + Duration::from_secs(9);
+    loop {
+        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        let ok = unsafe {
+            QueryInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                size_of_val(&info) as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err("无法确认 TsuLab 网络助手状态".into());
+        }
+        if info.ActiveProcesses == 0 {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err("等待 TsuLab 网络助手清理超时".into());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+pub(super) fn verify_released(exe: &Path) -> Result<(), String> {
+    let mut child = command(exe)
+        .arg("--managed-released")
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| "无法确认 TsuLab 网卡已释放")?;
+    if !wait(&mut child, Duration::from_secs(9))?.success() {
+        return Err(kernel_error(&mut child, "TsuLab 网卡清理未确认"));
+    }
+    Ok(())
+}
+
 impl Plan {
+    pub(super) fn tun(&self) -> bool {
+        self.config["mode"].as_str() == Some("adapter")
+    }
     pub(super) fn prepare(exe: &Path, raw: &str, active: &str) -> Result<Self, String> {
         let version = version(exe)?;
         let reservation =
@@ -296,15 +355,24 @@ impl Plan {
                 inspect(exe, entries)
             }
         })?;
+        let tun = config["mode"].as_str() == Some("adapter");
+        if tun {
+            super::pilot::tun_available(exe)?;
+        }
         with_config(&config, |path| {
             let mut child = command(exe)
                 .arg("--config")
                 .arg(path)
-                .arg("--check")
+                .arg(if tun {
+                    "--managed-preflight"
+                } else {
+                    "--check"
+                })
+                .stderr(Stdio::piped())
                 .spawn()
                 .map_err(|_| "无法执行 TsuLab 配置预检")?;
-            if !wait(&mut child, Duration::from_secs(3))?.success() {
-                return Err("TsuLab 配置预检失败，请检查节点及代理地址".into());
+            if !wait(&mut child, Duration::from_secs(if tun { 18 } else { 3 }))?.success() {
+                return Err(kernel_error(&mut child, "TsuLab 配置预检失败"));
             }
             Ok(())
         })?;
@@ -337,37 +405,56 @@ impl Plan {
             TcpListener::bind(self.proxy_address)
                 .map_err(|err| format!("TsuLab 代理端口不可用或已被占用：{err}"))?,
         );
+        let tun = self.tun();
         let job = job()?;
         let base = format!("http://{}", self.address);
         with_config(&self.config, |path| {
-            let mut child = command(exe)
-                .arg("--config")
-                .arg(path)
-                .spawn()
-                .map_err(|_| "无法启动 TsuLab")?;
+            let mut command = command(exe);
+            command.arg("--config").arg(path).stderr(Stdio::piped());
+            if tun {
+                command.arg("--supervised").stdin(Stdio::piped());
+            }
+            let mut child = command.spawn().map_err(|_| "无法启动 TsuLab")?;
             if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0
             {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err("无法将 TsuLab 纳入宿主退出回收".into());
             }
-            let deadline = Instant::now() + Duration::from_secs(4);
+            if tun
+                && !child
+                    .stdin
+                    .take()
+                    .is_some_and(|mut pipe| pipe.write_all(&[1]).is_ok())
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("无法向受管 TsuLab 发送启动许可".into());
+            }
+            let deadline = Instant::now() + Duration::from_secs(if tun { 45 } else { 4 });
             let agent = agent();
             let expected = format!("tsu-lab-{}", self.version);
             loop {
                 if let Some(exit) = child.try_wait().map_err(|_| "无法读取 TsuLab 状态")? {
-                    return Err(format!(
-                        "TsuLab 启动后退出（退出状态 {exit}），请检查代理或控制端口占用"
+                    return Err(kernel_error(
+                        &mut child,
+                        &format!("TsuLab 启动后退出（{exit}）"),
                     ));
                 }
                 if owns_listener(&child, self.address)
                     && owns_listener(&child, self.proxy_address)
                     && read(&agent, &base, "status").is_ok_and(|s| {
                         s["version"] == expected
+                            && (!tun || (s["tun"] == true && s["udp_targets"] == true))
                             && s["active"] == self.active
                             && s["exits"].is_array()
                     })
                 {
+                    if let Some(mut pipe) = child.stderr.take() {
+                        thread::spawn(move || {
+                            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+                        });
+                    }
                     return Ok(child);
                 }
                 if Instant::now() >= deadline {
@@ -378,8 +465,15 @@ impl Plan {
                 thread::sleep(Duration::from_millis(50));
             }
         })
+        .map_err(|error| {
+            if tun && let Err(cleanup) = wait_network_job(&job) {
+                return format!("{error}，{cleanup}");
+            }
+            error
+        })
         .map(|child| Process {
             plan: self,
+            exe: exe.to_owned(),
             child,
             base,
             _job: job,
@@ -406,6 +500,7 @@ pub(super) fn read(agent: &ureq::Agent, base: &str, route: &str) -> Result<Value
 
 pub(super) struct Process {
     pub(super) plan: Plan,
+    exe: PathBuf,
     pub(super) child: Child,
     pub(super) base: String,
     _job: OwnedHandle,
@@ -422,15 +517,23 @@ impl Process {
                 .post(&format!("{}/quit", self.base))
                 .send_bytes(&[])
                 .is_ok()
-            && super::child_exited(&self.child, 1500)
+            && super::child_exited(&self.child, if self.plan.tun() { 10000 } else { 1500 })
         {
-            return Ok(());
+            return self.verify_released();
         }
         if !super::child_exited(&self.child, 0) {
             let _ = self.child.kill();
         }
         if !super::child_exited(&self.child, 1500) {
             return Err("无法停止 TSUI 创建的 TsuLab 进程".into());
+        }
+        self.verify_released()
+    }
+
+    fn verify_released(&self) -> Result<(), String> {
+        if self.plan.tun() {
+            wait_network_job(&self._job)?;
+            verify_released(&self.exe)?;
         }
         Ok(())
     }

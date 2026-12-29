@@ -356,10 +356,18 @@ fn run_tray(shared: &'static Shared) {
     }
 }
 
+fn running_tun(shared: &Shared) -> bool {
+    if pilot::selected(shared) {
+        pilot::running_mode(shared).is_some_and(|s| s.0)
+    } else {
+        probe_tun(&shared.base)
+    }
+}
+
 fn poll_loop(shared: &'static Shared) {
     loop {
         thread::sleep(Duration::from_secs(1));
-        let now = probe_tun(&shared.base);
+        let now = running_tun(shared);
         if shared.tun.swap(now, Ordering::SeqCst) != now {
             let hwnd = shared.hwnd.load(Ordering::SeqCst) as HWND;
             if !hwnd.is_null() {
@@ -538,7 +546,10 @@ fn show_menu(shared: &'static Shared, hwnd: HWND) {
             .as_deref()
             .and_then(|version| crate::kernel::channel(version).ok());
         let lab_installed = pilot::exe(shared).is_file();
-        let lab_running = lab_selected && shared.pilot.lock().expect("pilot state").is_online();
+        let lab_mode = pilot::configured_mode(shared);
+        let tun_ready = matches!(lab_mode, Ok("adapter")) && pilot::tun_entry(shared).is_ok();
+        let lab_status = lab_selected.then(|| pilot::running_mode(shared)).flatten();
+        let lab_running = lab_status.is_some();
         let disabled = windows_sys::Win32::UI::WindowsAndMessaging::MF_GRAYED;
         let menu: HMENU = CreatePopupMenu();
         if menu.is_null() {
@@ -586,12 +597,25 @@ fn show_menu(shared: &'static Shared, hwnd: HWND) {
                 if !lab_installed {
                     "TsuLab（未侧载）"
                 } else if lab_running {
-                    "TsuLab（Rust · 实验性 · 运行中）"
+                    match lab_status {
+                        Some((true, true)) => "TsuLab（TUN · TCP/UDP · 运行中）",
+                        Some((true, false)) => "TsuLab（TUN · 仅 TCP · 运行中）",
+                        Some((false, true)) => "TsuLab（代理 · TCP/UDP · 运行中）",
+                        _ => "TsuLab（代理 · 仅 TCP · 运行中）",
+                    }
+                } else if lab_mode.is_err() {
+                    "TsuLab（运行模式不可用）"
+                } else if matches!(lab_mode, Ok("adapter")) {
+                    if tun_ready {
+                        "TsuLab（TUN · 切换前预检）"
+                    } else {
+                        "TsuLab（TUN · 需隔离环境、管理员及 Wintun）"
+                    }
                 } else {
                     crate::lab::LABEL
                 },
                 lab_selected,
-                lab_installed,
+                lab_installed && (lab_running || tun_ready || matches!(lab_mode, Ok("proxy"))),
             ),
         ] {
             let flags = MF_STRING
@@ -818,7 +842,7 @@ fn post_refresh(shared: &Shared) {
 }
 
 fn finish_kernel_action(shared: &Shared, result: Result<(), String>, quiet_cancel: bool) {
-    let now = probe_tun(&shared.base);
+    let now = running_tun(shared);
     shared.tun.store(now, Ordering::SeqCst);
     shared.busy.store(false, Ordering::SeqCst);
     post_refresh(shared);
@@ -886,7 +910,7 @@ pub fn restart_for_web() -> Result<(), String> {
 fn toggle_tun(shared: &'static Shared) {
     spawn_kernel_action(shared, "tsui-tun", false, move || {
         if pilot::selected(shared) {
-            return Err("TsuLab 试点仅支持代理模式".into());
+            return Err("TsuLab 继承当前配置模式，请通过内核菜单切换".into());
         }
         if probe_tun(&shared.base) {
             stop_managed_kernel(shared).map(|_| ())
@@ -1090,6 +1114,10 @@ pub(crate) fn switch_core(tag: &str) -> Result<(), String> {
 
 pub(crate) fn pilot_legacy_version() -> Option<String> {
     SHARED.get().and_then(pilot::legacy_version)
+}
+
+pub(crate) fn pilot_preview() -> Result<Value, String> {
+    pilot::preview(SHARED.get().ok_or("托盘未就绪")?)
 }
 
 pub(crate) fn pilot_snapshot() -> Option<Value> {
