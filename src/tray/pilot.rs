@@ -88,7 +88,7 @@ fn config(shared: &Shared) -> Result<&Path, String> {
 fn plan(shared: &Shared, active: &str) -> Result<Plan, String> {
     Plan::prepare(
         &exe(shared),
-        &super::read_kernel_config(config(shared)?)?,
+        &offline::managed_source(config(shared)?)?,
         active,
     )
 }
@@ -157,7 +157,7 @@ pub(super) fn activate(shared: &Shared) -> Result<(), String> {
         }
         selection.kernel = lab::ID.to_owned();
         selection.legacy_version = legacy_version;
-        selection.active = plan.active.clone();
+        selection.active = plan.selection_key(&plan.active);
         let result = plan.launch(&exe(shared)).and_then(|mut process| {
             if let Err(error) = save(shared, &selection) {
                 let _ = process.stop();
@@ -329,6 +329,40 @@ pub(super) fn snapshot(shared: &Shared) -> Value {
         "capabilities":{"http_connect":true,"socks5":true,"tcp_targets":true,"udp_targets":false,"tun":false,"system_proxy":false,"gateway":false,"rules":false,"logs":false}})
 }
 
+pub(super) fn probe(shared: &Shared, index: usize, id: Option<&str>) -> Result<Value, String> {
+    let (base, pid) = {
+        let mut state = shared.pilot.lock().expect("pilot state");
+        let process = state.online().ok_or("TsuLab 未运行")?;
+        let node = process
+            .plan
+            .nodes
+            .iter()
+            .filter(|n| n["supported"] == true)
+            .nth(index)
+            .ok_or("节点不存在")?;
+        if id.is_some_and(|key| node["id"] != key) {
+            return Err("节点已变化".into());
+        }
+        (process.base.clone(), process.child.id())
+    };
+    let agent = ureq::AgentBuilder::new()
+        .try_proxy_from_env(false)
+        .redirects(0)
+        .timeout(std::time::Duration::from_secs(4))
+        .build();
+    let result = lab_process::read(&agent, &base, &format!("probe?index={index}"))?;
+    if !shared
+        .pilot
+        .lock()
+        .expect("pilot state")
+        .online()
+        .is_some_and(|p| p.child.id() == pid)
+    {
+        return Err("内核已更换".into());
+    }
+    Ok(result)
+}
+
 pub(super) fn get(shared: &Shared, route: &str, details: bool) -> Option<Result<Value, String>> {
     let mut state = shared.pilot.lock().expect("pilot state");
     if !state.selected.lab() {
@@ -343,6 +377,9 @@ pub(super) fn get(shared: &Shared, route: &str, details: bool) -> Option<Result<
             "status" | "connections" | "fields" | "nodes" | "names" | "logs" | "preview" | "dns"
         ) {
             return Err("未知的 TsuLab 面板接口".into());
+        }
+        if route == "nodes" && state.online().is_none() {
+            return offline::node_list(config(shared)?);
         }
         let Some(process) = state.online() else {
             return if route == "status" {
@@ -381,16 +418,15 @@ pub(super) fn post(shared: &Shared, route: &str, body: &Value) -> Result<Value, 
             let name = body["exit"].as_str().ok_or("没有指定 TsuLab 节点")?;
             let mut selection = state.selected.clone();
             let process = state.online().ok_or("TsuLab 未运行")?;
-            if !process
-                .plan
-                .nodes
-                .iter()
-                .any(|node| node["supported"] == true && node["name"] == name)
-            {
+            if !process.plan.nodes.iter().any(|node| {
+                node["supported"] == true
+                    && node["name"] == name
+                    && (body["id"].is_null() || node["id"] == body["id"])
+            }) {
                 return Err("该节点未纳入 TsuLab 试点".into());
             }
             process.switch(name)?;
-            selection.active = name.into();
+            selection.active = process.plan.selection_key(name);
             if let Err(error) = save(shared, &selection) {
                 if process.switch(&process.plan.active).is_err() {
                     return Err(format!("{error}，无法恢复原节点，请刷新运行状态"));
@@ -405,7 +441,7 @@ pub(super) fn post(shared: &Shared, route: &str, body: &Value) -> Result<Value, 
         }
         "subscribe" | "nodes/add" => {
             let config = config(shared)?;
-            let original = super::read_kernel_config(config)?;
+            let original = offline::managed_source(config)?;
             let candidate = config.with_extension(format!("tsu-lab.{}.staged", std::process::id()));
             use std::io::Write;
             let mut file = fs::OpenOptions::new()
@@ -432,8 +468,8 @@ pub(super) fn post(shared: &Shared, route: &str, body: &Value) -> Result<Value, 
                 )?;
                 let previous = state.previous();
                 let publish = || {
-                    if !super::read_kernel_config(config).is_ok_and(|now| now == original)
-                        || fs::rename(&candidate, config).is_err()
+                    if !offline::managed_source(config).is_ok_and(|now| now == original)
+                        || offline::publish_nodes(config, &candidate).is_err()
                     {
                         return Err("源配置已变化或无法保存，请重试".to_owned());
                     }

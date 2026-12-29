@@ -208,7 +208,7 @@ export function NodePicker({
                 </button>
               )}
             </div>
-            <Button variant="secondary" hidden={pilot} disabled={pilot || nodesProbing || probingNode !== null} onClick={() => void probeNodes()}>
+            <Button variant="secondary" disabled={nodesProbing || probingNode !== null} onClick={() => void probeNodes()}>
               {nodesProbing ? '测速中…' : '全部测速'}
             </Button>
           </div>
@@ -242,7 +242,7 @@ export function NodePicker({
               const isCurrent = current === n.name
               const isLoaded = runtimeExits === null || runtimeExits.has(n.name)
               const isSwitching = switching === n.name
-              const usable = pilot ? online && n.supported === true && isLoaded : nodesProbed && n.ok && isLoaded
+              const usable = online && n.supported !== false && isLoaded
               const testing = probingNode?.name === n.name ? probingNode : null
               const testDisabled = !online || nodesProbing || probingNode !== null
               const disabled = !usable || busy || isCurrent || (lane !== null && strategy !== 'manual')
@@ -262,7 +262,7 @@ export function NodePicker({
                   >
                     <Dot tone={!nodesProbed ? 'idle' : n.ok ? (isLoaded ? 'ok' : 'warn') : 'err'} />
                     <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap font-medium">{n.name}</span>
-                    <Badge plain className="hidden sm:inline-flex">{n.transport}</Badge>
+                    <Badge plain className="hidden sm:inline-flex">{n.protocol ?? n.transport}</Badge>
                     {testing ? (
                       <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-muted-foreground">
                         <RefreshCw className="size-3 animate-spin" /> 测速中 {testing.round}/{testing.total}…
@@ -273,14 +273,16 @@ export function NodePicker({
                       </span>
                     ) : isSwitching ? (
                       <span className="shrink-0 text-[11.5px] text-muted-foreground">切换中…</span>
-                    ) : pilot ? (
-                      <span className="shrink-0 text-[11.5px] text-muted-foreground">{usable ? '可选择' : '试点暂不可用'}</span>
+                    ) : n.reason || n.supported === false ? (
+                      <span>{n.reason || '参数不兼容'}</span>
+                    ) : pilot && !n.ok ? (
+                      <span>{n.measuring ? '检测中' : n.probe ? (n.timeout ? '超时' : '连接失败') : '未检测'}</span>
                     ) : !isLoaded ? (
                       <span className="shrink-0 text-[11.5px] text-amber">重启后可用</span>
-                    ) : !nodesProbed ? (
+                    ) : !nodesProbed && !n.ok ? (
                       <span className="shrink-0 text-[11.5px] text-faint">未探测</span>
                     ) : n.ok ? (
-                      <span className={cn('shrink-0 font-mono text-[11.5px] tabular-nums', rttClass(n.rtt_ms))}>{n.rtt_ms ?? '—'} ms</span>
+                      <span className={cn('shrink-0 font-mono text-[11.5px] tabular-nums', rttClass(n.rtt_ms))}>{n.method} {n.rtt_ms ?? '—'} ms</span>
                     ) : (
                       <span className="shrink-0 text-[11.5px] text-destructive/80">未测通</span>
                     )}
@@ -288,10 +290,10 @@ export function NodePicker({
                   <Button
                     variant="ghost"
                     size="icon-sm"
-                    hidden={pilot}
-                    disabled={pilot || testDisabled}
+                    hidden={!pilot}
+                    disabled={n.supported === false || testDisabled}
                     onClick={() => void probeNode(n.name)}
-                    title={testing ? `正在测试（第 ${testing.round}/${testing.total} 轮）` : '单独测试此节点（连续握手 3 次取最优）'}
+                    title="测试此节点"
                     aria-label={`测试节点 ${n.name}`}
                   >
                     <RefreshCw className={cn('size-3.5', testing && 'animate-spin')} />

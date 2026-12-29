@@ -143,6 +143,7 @@ function CardReadout({
 export function ProviderView() {
   const {
     provider,
+    status: kernelStatus,
     errors,
     runBusy,
     busy,
@@ -169,6 +170,30 @@ export function ProviderView() {
   const [nodeUri, setNodeUri] = useState('')
   const [nodeError, setNodeError] = useState('')
   const [nodeView, setNodeView] = useState<NodeView>(readNodeView)
+  const [search,setSearch] = useState('')
+  const [protocol,setProtocol] = useState('')
+  const [sort, setSort] = useState('')
+  const protocols = [...new Set(nodes.map(n => n.protocol ?? n.transport))]
+  const visible = nodes.filter(n => (!protocol || !protocols.includes(protocol) || (n.protocol ?? n.transport) === protocol) && n.name.toLowerCase().includes(search.trim().toLowerCase()))
+  if (sort === 'name') visible.sort((a,b)=>a.name.localeCompare(b.name))
+  if (sort === 'latency') visible.sort((a,b)=>(a.rtt_ms ?? Infinity)-(b.rtt_ms ?? Infinity))
+  const labLabel = (n: api.NodeInfo) => n.reason || (n.supported === false ? '参数不兼容' : n.measuring ? '检测中' : n.ok ? `${n.method ?? ''} ${n.rtt_ms} ms` : n.probe ? (n.timeout ? '超时' : '连接失败') : nodesProbing ? '等待检测' : '未检测')
+
+  const choose = async (node:api.NodeInfo) => {
+    try {
+      const result = await runBusy(() => api.switchExit(null,node.name,node.id))
+      if (result.applyError) notify('切换失败',result.applyError,'error')
+      await refresh(['status','fields'])
+    } catch (error) {
+      notify('切换失败',error instanceof Error ? error.message : undefined,'error')
+    }
+  }
+  const selection = (node:api.NodeInfo) => online && node.supported !== false && (
+    <Button size="sm" variant="ghost" disabled={busy || kernelStatus?.active === node.name}
+      aria-label={`选择节点 ${node.name}`} onClick={()=>void choose(node)}>
+      {kernelStatus?.active === node.name ? '当前' : '选择'}
+    </Button>
+  )
 
   const changeNodeView = (next: NodeView) => {
     setNodeView(next)
@@ -180,14 +205,13 @@ export function ProviderView() {
   }
 
   useEffect(() => {
-    if (!online) return
     if (!nodesProbed || Date.now() - probedAtMs > NODE_PROBE_TTL_MS) void probeNodes()
   }, [online, nodesProbed, probedAtMs, probeNodes, pilot])
 
   const stats = useMemo(() => {
     const ok = nodes.filter((n) => n.ok && n.rtt_ms != null)
     const flaky = nodes.filter((n) => !n.ok && n.probe === 'flaky').length
-    const bad = nodes.length - ok.length - flaky
+    const bad = nodes.filter(n => n.probe === 'down').length
     const avg = ok.length ? Math.round(ok.reduce((a, n) => a + (n.rtt_ms ?? 0), 0) / ok.length) : null
     return { ok: ok.length, flaky, bad, avg }
   }, [nodes])
@@ -204,7 +228,7 @@ export function ProviderView() {
       setDialog(false)
       setUrl('')
       await refresh(['provider', 'status'])
-      await probeNodes(true)
+      void probeNodes(true)
     } catch (e) {
       notify('操作失败', e instanceof Error ? e.message : undefined, 'error')
     }
@@ -215,7 +239,7 @@ export function ProviderView() {
       const r = await runBusy(() => api.subscribe(''))
       notifyNodeSaved(r.nodes == null ? '已保存订阅' : `已保存 ${r.nodes} 个订阅节点`, r)
       await refresh(['provider'])
-      await probeNodes(true)
+      void probeNodes(true)
     } catch (e) {
       notify('操作失败', e instanceof Error ? e.message : undefined, 'error')
     }
@@ -223,7 +247,7 @@ export function ProviderView() {
 
   const submitNode = async () => {
     setNodeError('')
-    if (!nodeUri.trim()) return setNodeError('请粘贴 tsubasa:// 节点链接，每行一条')
+    if (!nodeUri.trim()) return setNodeError('请粘贴节点链接，每行一条')
     if (new TextEncoder().encode(JSON.stringify({ uri: nodeUri })).length > 256 * 1024) {
       return setNodeError('本批内容超过 256 KiB，请分批导入')
     }
@@ -234,7 +258,7 @@ export function ProviderView() {
       setNodeDialog(false)
       setNodeUri('')
       await refresh(['provider', 'status'])
-      await probeNodes(true)
+      void probeNodes(true)
     } catch (e) {
       const message = e instanceof Error ? e.message : '添加节点失败'
       setNodeError(message)
@@ -266,12 +290,10 @@ export function ProviderView() {
       : '内核离线 · 可先添加节点或订阅后启动内核'
     : nodesProbing
       ? probeProgress
-        ? `正在测速：第 ${probeProgress.round}/${probeProgress.total} 轮（逐轮取最优）…`
-        : nodesProbed
-          ? '正在重新测速（3 次取最优）…'
-          : '正在测速（3 次取最优）…'
+        ? `已检测 ${probeProgress.round}/${probeProgress.total}`
+        : '正在后台检测延迟…'
       : probingNode
-        ? `正在单独测试 ${probingNode.name}：第 ${probingNode.round}/${probingNode.total} 轮（逐轮取最优）…`
+        ? `正在测试 ${probingNode.name}`
         : nodesProbed
           ? [
               `${stats.ok} 可用`,
@@ -284,14 +306,14 @@ export function ProviderView() {
           : '进入页面自动探测，5 分钟内复用最近结果'
   const probingLabel = nodesProbing
     ? probeProgress
-      ? `第 ${probeProgress.round}/${probeProgress.total} 轮…`
+      ? `${probeProgress.round}/${probeProgress.total}…`
       : '测速中…'
     : online ? '重新探测' : '重新读取'
 
   return (
     <div className="animate-page-in mx-auto flex w-full max-w-[1160px] flex-col gap-3">
       <PageHead
-        hint="管理订阅源和 tsubasa:// 节点，保存后自动加载"
+        hint="管理订阅与手动节点，协议兼容性取决于当前内核"
         actions={
           <>
             {localConfig && !setupRequired && (
@@ -304,7 +326,7 @@ export function ProviderView() {
                 <Plus className="size-3.5" /> 添加节点
               </Button>
             )}
-            <Button variant="outline" size="sm" disabled={nodesProbing || !provider?.configured} onClick={() => void update()}>
+            <Button variant="outline" size="sm" disabled={busy || !provider?.configured} onClick={() => void update()}>
               <RefreshCw className={cn('size-3.5', nodesProbing && 'animate-spin')} /> 立即更新
             </Button>
             <Button variant="default" size="sm" disabled={!provider} onClick={() => { setError(''); setDialog(true) }}>
@@ -379,12 +401,21 @@ export function ProviderView() {
                 },
               ]}
             />
-            <Button size="sm" variant="secondary" disabled={pilot || nodesProbing || probingNode !== null} onClick={() => void probeNodes()}>
+            <Button size="sm" variant="secondary" disabled={nodesProbing || probingNode !== null} onClick={() => void probeNodes()}>
               <RefreshCw className={cn('size-3.5', nodesProbing && 'animate-spin')} /> {probingLabel}
             </Button>
           </div>
         </ListHead>
-
+        <div className="flex gap-3 p-3 text-xs">
+          <input aria-label="搜索节点" className="min-w-0 flex-1 bg-transparent" placeholder="搜索节点…" value={search} onChange={e=>setSearch(e.target.value)} />
+          <select aria-label="节点排序" className="bg-card" value={sort} onChange={e=>setSort(e.target.value)}>
+            <option value="">默认排序</option><option value="name">名称</option><option value="latency">延迟</option>
+          </select>
+          <select aria-label="筛选协议" className="bg-card" value={protocol} onChange={e=>setProtocol(e.target.value)}>
+            <option value="">全部协议</option>
+            {protocols.map(p=><option key={p} value={p}>{p}</option>)}
+          </select>
+        </div>
         {nodes.length === 0 ? (
           nodesProbing ? (
             nodeView === 'list' ? (
@@ -422,7 +453,7 @@ export function ProviderView() {
                     <Plus className="size-3.5" /> 添加节点
                   </Button>
                 ) : (
-                  <Button size="sm" disabled={pilot} onClick={() => void probeNodes()}>开始探测</Button>
+                  <Button size="sm" onClick={() => void probeNodes()}>开始探测</Button>
                 )}
               </div>
             </Empty>
@@ -435,9 +466,9 @@ export function ProviderView() {
               <span className="text-right">延迟 / 状态</span>
               <span className="text-center">测试</span>
             </div>
-            {nodes.map((n) => {
+            {visible.map((n) => {
               const testing = probingNode?.name === n.name ? probingNode : null
-              const testDisabled = pilot || !online || nodesProbing || probingNode !== null
+              const testDisabled = !online || n.supported === false || nodesProbing || probingNode !== null
               return (
                 <div
                   key={n.name}
@@ -452,17 +483,18 @@ export function ProviderView() {
                       {n.name}
                     </span>
                   </span>
-                  <Badge plain className="hidden w-[72px] shrink-0 justify-center font-mono sm:inline-flex">{n.transport}</Badge>
+                  {selection(n)}
+                  <Badge plain>{n.protocol ?? n.transport} · {n.subscribed ? '订阅' : '手动'}</Badge>
                   <span className="flex shrink-0 justify-end text-right sm:w-[160px]">
-                    {pilot ? <span className="text-xs text-muted-foreground">{n.supported ? '兼容 · 未探测' : '试点暂不可用'}</span> : <ProbeReadout node={n} online={online} nodesProbed={nodesProbed} probing={nodesProbing} testing={testing} />}
+                    {pilot || n.supported === false ? <span className="text-xs text-muted-foreground">{labLabel(n)}</span> : <ProbeReadout node={n} online={online} nodesProbed={nodesProbed} probing={nodesProbing} testing={testing} />}
                   </span>
                   <span className="flex w-8 shrink-0 justify-center">
                     <Button
                       variant="ghost"
                       size="icon-sm"
-                      disabled={testDisabled}
+                      hidden={!pilot} disabled={testDisabled}
                       onClick={() => void probeNode(n.name)}
-                      title={testing ? `正在测试（第 ${testing.round}/${testing.total} 轮）` : '单独测试此节点（连续握手 3 次取最优）'}
+                      title="测试此节点"
                       aria-label={`测试节点 ${n.name}`}
                     >
                       <RefreshCw className={cn('size-3.5', testing && 'animate-spin')} />
@@ -474,10 +506,10 @@ export function ProviderView() {
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-2.5 p-3 sm:grid-cols-2 xl:grid-cols-3">
-            {nodes.map((n) => {
+            {visible.map((n) => {
               const testing = probingNode?.name === n.name ? probingNode : null
-              const testDisabled = pilot || !online || nodesProbing || probingNode !== null
-              const status = pilot ? { label: n.supported ? '兼容 · 未探测' : '试点暂不可用', tone: 'text-muted-foreground' } : cardStatus(n, online, nodesProbed, nodesProbing, testing)
+              const testDisabled = !online || n.supported === false || nodesProbing || probingNode !== null
+              const status = pilot || n.supported === false ? { label: labLabel(n), tone: 'text-muted-foreground' } : cardStatus(n, online, nodesProbed, nodesProbing, testing)
               return (
                 <div
                   key={n.name}
@@ -503,20 +535,21 @@ export function ProviderView() {
                     >
                       {n.name}
                     </span>
-                    <Badge plain className="font-mono">{n.transport}</Badge>
+                    <Badge plain className="font-mono">{n.protocol ?? n.transport} · {n.subscribed ? '订阅' : '手动'}</Badge>
                   </div>
                   <div className="flex min-h-[22px] items-center justify-between gap-2 border-t border-line-2 pt-2">
                     <span className={cn('inline-flex items-center gap-1.5 text-[11.5px]', status.tone)}>
                       {status.label}
                     </span>
                     <span className="flex shrink-0 items-center gap-1">
-                      <CardReadout node={n} nodesProbed={nodesProbed} probing={nodesProbing} testing={testing} />
+                      {selection(n)}
+                      {!pilot && n.supported !== false && <CardReadout node={n} nodesProbed={nodesProbed} probing={nodesProbing} testing={testing} />}
                       <Button
                         variant="ghost"
                         size="icon-sm"
-                        disabled={testDisabled}
+                        hidden={!pilot} disabled={testDisabled}
                         onClick={() => void probeNode(n.name)}
-                        title={testing ? `正在测试（第 ${testing.round}/${testing.total} 轮）` : '单独测试此节点（连续握手 3 次取最优）'}
+                        title="测试此节点"
                         aria-label={`测试节点 ${n.name}`}
                       >
                         <RefreshCw className={cn('size-3.5', testing && 'animate-spin')} />
@@ -530,8 +563,8 @@ export function ProviderView() {
         )}
 
         <ListFoot>
-          {pilot ? 'TsuLab 可使用兼容的基础 Tsubasa 节点。TSUI 继续管理原始节点与订阅。' : online
-            ? '延迟来自握手探测，每个节点连续测 3 次取最优；可点行尾按钮单独测试，或点右上角重新探测全部节点。本轮 3 次均未测通但近期可用过会标为波动并保留上次 RTT。'
+          {pilot ? 'TCP 仅表示建连时间。协议检测通过出站连接目标，不能保证业务请求成功。' : online
+            ? '延迟来自内核批量握手探测。'
             : '内核离线时显示本地 yamabiko.toml 中的节点与订阅；启动内核后自动进行握手探测。'}
         </ListFoot>
       </ListCard>
@@ -575,7 +608,7 @@ export function ProviderView() {
           <DialogHeader>
             <DialogTitle>添加节点</DialogTitle>
             <DialogDescription>
-              每行粘贴一条 tsubasa:// 节点链接。重复链接会跳过，节点名取链接末尾 #名称。
+              每行粘贴一条节点链接。重复链接会跳过，多协议出站需要兼容的 TsuLab。
               {setupRequired ? '保存后会自动请求启动内核。' : '保存后自动请求内核加载。'}
             </DialogDescription>
           </DialogHeader>

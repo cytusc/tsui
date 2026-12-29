@@ -591,19 +591,50 @@ fn apply_status(url: &str) -> Value {
 
 fn save_local_node_config(path: &Path, save: impl FnOnce() -> ResultJson) -> ResultJson {
     let first_setup = needs_setup(path);
-    let mut saved = save()?;
-    if first_setup {
-        match request_local_restart(Some(path)) {
-            Ok(from) => {
-                saved["starting"] = json!(true);
-                saved["restart_from"] = json!(from);
+    #[cfg(windows)]
+    {
+        let side = path.with_extension("tsui-nodes.toml");
+        let original = fs::read(path).map_err(|_| "无法备份主配置")?;
+        let previous = match fs::read(&side) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return Err("无法备份节点文件".into()),
+        };
+        let mut saved = save()?;
+        let from = runtime_id();
+        if let Err(error) = perform_restart() {
+            fs::write(path, original).map_err(|_| "恢复主配置失败")?;
+            match previous {
+                Some(bytes) => fs::write(side, bytes),
+                None if side.exists() => fs::remove_file(side),
+                None => Ok(()),
             }
-            Err(error) => saved["start_error"] = json!(error),
+            .map_err(|_| "恢复节点文件失败")?;
+            if !first_setup && error != crate::tray::CANCEL_MESSAGE && perform_restart().is_err() {
+                return Err("原配置已恢复，内核恢复失败".into());
+            }
+            return Err(error);
         }
-    } else {
-        return apply_saved(saved, Some(path));
+        saved["restart_from"] = json!(from);
+        saved["starting"] = json!(first_setup);
+        Ok(saved)
     }
-    Ok(saved)
+    #[cfg(not(windows))]
+    {
+        let mut saved = save()?;
+        if first_setup {
+            match request_local_restart(Some(path)) {
+                Ok(from) => {
+                    saved["starting"] = json!(true);
+                    saved["restart_from"] = json!(from);
+                }
+                Err(error) => saved["start_error"] = json!(error),
+            }
+        } else {
+            return apply_saved(saved, Some(path));
+        }
+        Ok(saved)
+    }
 }
 
 fn post_update(route: &str, body: &Value) -> (u16, Value) {
@@ -671,6 +702,16 @@ fn get(
         return snapshot;
     }
     #[cfg(windows)]
+    if route == "nodes"
+        && local.is_some()
+        && let Some(index) = query(url, "probe")
+    {
+        return crate::tray::pilot_probe(
+            index.parse().map_err(|_| "无效节点")?,
+            query(url, "id").as_deref(),
+        );
+    }
+    #[cfg(windows)]
     if local.is_some()
         && matches!(
             route,
@@ -688,6 +729,12 @@ fn get(
             crate::tray::pilot_get(route, query(url, "details").as_deref() == Some("1"))
     {
         return result;
+    }
+    #[cfg(windows)]
+    if route == "provider"
+        && let Some(path) = local
+    {
+        return offline::provider(path);
     }
     if route == "update" {
         return Ok(crate::update::snapshot());
@@ -783,6 +830,12 @@ fn get(
         "dns" => return dns::run(dns::Task::Read),
         _ => return Err("未知的面板接口".into()),
     };
+    if readout == Readout::Nodes
+        && query(url, "list").as_deref() == Some("1")
+        && let Some(path) = local
+    {
+        return offline::node_list(path);
+    }
     let online = api::request(agent, base, Job::Get(readout)).1;
     if readout == Readout::Status
         && let Ok(mut status) = online
@@ -1077,6 +1130,10 @@ fn post(
             let url = text(body, "url")?.to_owned();
             let _guard = WEB_WRITES.lock().expect("Web write lock");
             check_restart_idle()?;
+            #[cfg(windows)]
+            if let Some(path) = local {
+                return save_local_node_config(path, || offline::subscribe(path, Some(&url)));
+            }
             let online = api::request(agent, base, Job::Subscribe(url.clone())).1;
             if online.as_ref().is_err_and(|error| unreachable(error)) {
                 return local_or_control(online, local, |path| {

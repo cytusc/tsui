@@ -170,7 +170,14 @@ export interface Provider {
 export type NodeProbeState = 'ok' | 'flaky' | 'down'
 
 export interface NodeInfo {
+  id?: string
   supported?: boolean
+  method?: string
+  measuring?: boolean
+  timeout?: boolean
+  protocol?: string
+  reason?: string
+  subscribed?: boolean
   name: string
   transport: string
   ok: boolean

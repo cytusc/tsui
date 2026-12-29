@@ -26,11 +26,186 @@ struct NodeMeta {
 fn read_doc(path: &Path) -> Result<DocumentMut, String> {
     let raw = fs::read_to_string(path).map_err(|_| "找不到 yamabiko.toml".to_owned())?;
     let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
-    raw.parse::<DocumentMut>()
-        .map_err(|_| "yamabiko.toml 不是有效的 TOML".to_owned())
+    let mut doc = raw
+        .parse::<DocumentMut>()
+        .map_err(|_| "yamabiko.toml 不是有效的 TOML".to_owned())?;
+    let side = path.with_extension("tsui-nodes.toml");
+    if cfg!(windows)
+        && path.extension().is_some_and(|e| e == "toml")
+        && !doc.contains_key("tsui-extra")
+        && side.try_exists().map_err(|_| "无法检查节点文件")?
+    {
+        let mut data = fs::read_to_string(side)
+            .map_err(|_| "无法读取节点文件")?
+            .parse::<DocumentMut>()
+            .map_err(|_| "节点文件损坏")?;
+        doc["tsui-extra"] = data.remove("tsui-extra").ok_or("节点文件缺少节点表")?;
+    }
+    #[cfg(windows)]
+    if path.extension().is_some_and(|e| e == "toml") && crate::config::is_proxy_config(raw) {
+        if let Some(nodes) = doc.get("tsui-extra").and_then(|t| t.get("source")).cloned() {
+            doc["nodes"] = nodes;
+            if let Some(sub) = doc
+                .get("tsui-extra")
+                .and_then(|t| t.get("subscription"))
+                .cloned()
+            {
+                doc["subscription"] = sub;
+            }
+        }
+        let generated = extras(&doc, "generated");
+        let mut nodes = strings(doc.get("nodes"));
+        let mut legacy = strings(doc.get("exits"));
+        if legacy.is_empty() {
+            legacy.extend(
+                strings(doc.get("server"))
+                    .into_iter()
+                    .chain(get_str(&doc, "server"))
+                    .map(|s| format!("{s}={s}")),
+            );
+        }
+        for entry in legacy {
+            if generated.contains(&entry) {
+                continue;
+            }
+            let (name, addr) = entry.split_once('=').ok_or("无效出口")?;
+            let node = format!("tsubasa://{}#{}", addr.trim(), name.trim());
+            if !nodes.contains(&node) {
+                nodes.push(node)
+            }
+        }
+        if !nodes.is_empty() {
+            doc["nodes"] = array_of(&nodes);
+        }
+    }
+    Ok(doc)
+}
+
+#[cfg(windows)]
+fn project_proxy(main: &mut DocumentMut) -> Result<(), String> {
+    let nodes = strings(main.get("nodes"));
+    if nodes.is_empty() {
+        if !extras(main, "generated").is_empty() {
+            return Err("刷新后没有可用的 Go 出口".into());
+        }
+        main.remove("nodes");
+        return Ok(());
+    }
+    let mut password = get_str(main, "password").unwrap_or_default();
+    let transport = get_str(main, "transport").unwrap_or_else(|| "udp".into());
+    let mut exits = Vec::new();
+    let mut names = Vec::new();
+    let mut compatible = Vec::new();
+    for uri in &nodes {
+        let Ok(url) = url::Url::parse(uri) else {
+            continue;
+        };
+        if url.scheme() != "tsubasa"
+            || url.password().is_some()
+            || !url.path().is_empty()
+            || !url
+                .query_pairs()
+                .all(|(k, v)| k == "transport" && v == transport)
+        {
+            continue;
+        }
+        let (Some(host), Some(port)) = (url.host_str(), url.port()) else {
+            continue;
+        };
+        let auth = url::form_urlencoded::parse(
+            format!(
+                "p={}",
+                url.username().replace('+', "%2B").replace('&', "%26")
+            )
+            .as_bytes(),
+        )
+        .next()
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or_default();
+        if password.is_empty() {
+            password = auth.clone()
+        }
+        if password.is_empty() || (!auth.is_empty() && auth != password) {
+            continue;
+        }
+        let name = parse_node(uri)?.name;
+        if name.contains('=') || names.contains(&name) {
+            continue;
+        }
+        exits.push(format!("{name}={host}:{port}"));
+        names.push(name);
+        compatible.push(uri.clone());
+    }
+    if exits.is_empty() {
+        return Err("没有与 Go 代理模式全局参数兼容的出口".into());
+    }
+    main["password"] = value(password);
+    main.remove("server");
+    main.remove("nodes");
+    main["exits"] = array_of(&exits);
+    if !names.contains(&get_str(main, "active").unwrap_or_default()) {
+        main["active"] = value(names[0].clone());
+    }
+    let subscription = main.remove("subscription");
+    let extra = table(main, "tsui-extra")?;
+    if let Some(sub) = subscription {
+        extra["subscription"] = sub;
+    }
+    extra["compatible"] = array_of(&compatible);
+    extra["source"] = array_of(&nodes);
+    extra["generated"] = array_of(&exits);
+    Ok(())
 }
 
 fn write_doc(path: &Path, doc: &DocumentMut) -> Result<(), String> {
+    #[cfg(windows)]
+    if path.extension().is_some_and(|e| e == "toml")
+        && (doc.contains_key("tsui-extra")
+            || (crate::config::is_proxy_config(&doc.to_string()) && doc.contains_key("nodes")))
+    {
+        let mut main = doc.clone();
+        if crate::config::is_proxy_config(&main.to_string()) {
+            project_proxy(&mut main)?;
+        }
+        let extra = table(&mut main, "tsui-extra")?;
+        if !extra.contains_key("salt") {
+            let mut bytes = [0u8; 32];
+            getrandom::getrandom(&mut bytes).map_err(|_| "无法生成本机节点标识")?;
+            extra["salt"] = value(base64::engine::general_purpose::STANDARD.encode(bytes));
+        }
+        let mut side = DocumentMut::new();
+        side["tsui-extra"] = main.remove("tsui-extra").ok_or("缺少节点表")?;
+        let file = path.with_extension("tsui-nodes.toml");
+        let old = if file.try_exists().map_err(|_| "无法检查节点文件")? {
+            Some(fs::read(&file).map_err(|_| "无法备份节点文件")?)
+        } else {
+            None
+        };
+        write_raw(&file, &side)?;
+        if let Err(error) = write_raw(path, &main) {
+            match old {
+                Some(data) => fs::write(file, data),
+                None => fs::remove_file(file),
+            }
+            .map_err(|_| "节点文件恢复失败")?;
+            return Err(error);
+        }
+        return Ok(());
+    }
+    write_raw(path, doc)
+}
+
+#[cfg(windows)]
+pub(crate) fn managed_source(path: &Path) -> Result<String, String> {
+    Ok(read_doc(path)?.to_string())
+}
+
+#[cfg(windows)]
+pub(crate) fn publish_nodes(path: &Path, staged: &Path) -> Result<(), String> {
+    write_doc(path, &read_doc(staged)?)
+}
+
+fn write_raw(path: &Path, doc: &DocumentMut) -> Result<(), String> {
     let raw = doc.to_string();
     if raw.len() > MAX_CONFIG_SIZE {
         return Err("配置超过 1 MiB，未写入".into());
@@ -208,7 +383,8 @@ pub fn provider(path: &Path) -> Result<Value, String> {
         .get("subscription")
         .and_then(Item::as_table)
         .map(|table| strings(table.get("nodes")).len())
-        .unwrap_or(0);
+        .unwrap_or(0)
+        + extras(&doc, "subscribed").len();
     let updated = get_str(&doc, "subscription.updated").unwrap_or_default();
     Ok(json!({"configured":configured,"nodes":nodes,"updated":updated}))
 }
@@ -217,16 +393,19 @@ pub fn provider(path: &Path) -> Result<Value, String> {
 pub fn node_list(path: &Path) -> Result<Value, String> {
     let doc = read_doc(path)?;
     let mut out = Vec::new();
+    let subscribed = strings(doc.get("subscription").and_then(|s| s.get("nodes")));
+    let compatible = extras(&doc, "compatible");
     for uri in strings(doc.get("nodes")) {
+        let supported = compatible.is_empty() || compatible.contains(&uri);
         match parse_node(&uri) {
             Ok(meta) => out.push(json!({
-                "name": meta.name,
+                "name": if supported {meta.name}else{format!("{} [TsuLab #{}]",meta.name,out.len()+1)}, "supported":supported, "reason":if supported {""}else{"需切换至 TsuLab"}, "protocol":"Tsubasa", "subscribed":subscribed.contains(&uri),
                 "transport": meta.transport,
                 "ok": false,
                 "rtt_ms": null,
             })),
             Err(_) => out.push(json!({
-                "name": uri,
+                "name": format!("无效节点 #{}",out.len()+1),"supported":false,"reason":"配置无效",
                 "transport": "invalid",
                 "ok": false,
                 "rtt_ms": null,
@@ -247,6 +426,44 @@ pub fn node_list(path: &Path) -> Result<Value, String> {
                 }
             }
         }
+    }
+    if out.is_empty() && doc.get("exits").is_none() {
+        for entry in strings(doc.get("server"))
+            .into_iter()
+            .chain(doc.get("server").and_then(Item::as_str).map(str::to_owned))
+        {
+            if !entry.contains('@') {
+                out.push(json!({"name":entry,"protocol":"Tsubasa","transport":"udp","ok":false,"rtt_ms":null}));
+            }
+        }
+    }
+    let sub = extras(&doc, "subscribed");
+    for (i, uri) in extras(&doc, "nodes").iter().enumerate() {
+        let yaml = uri
+            .starts_with('{')
+            .then(|| serde_json::from_str::<Value>(uri).ok())
+            .flatten();
+        let proxy = yaml.as_ref().and_then(|v| v["proxies"].get(0));
+        let (kind, label) = if uri.starts_with('{') {
+            (
+                proxy.and_then(|v| v["type"].as_str()).unwrap_or("unknown"),
+                proxy.and_then(|v| v["name"].as_str()).unwrap_or("Mihomo"),
+            )
+        } else {
+            let kind = uri
+                .split_once("://")
+                .map(|p| p.0)
+                .filter(|k| k.len() < 16 && k.bytes().all(|b| b.is_ascii_alphanumeric()))
+                .unwrap_or("unknown");
+            (
+                kind,
+                uri.rsplit_once('#')
+                    .map(|p| p.1)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(kind),
+            )
+        };
+        out.push(json!({"name":format!("{label} [{kind} #{}]",i+1),"protocol":kind,"transport":kind,"subscribed":sub.contains(uri),"supported":false,"reason":"需兼容的 TsuLab 内核","ok":false,"rtt_ms":null}));
     }
     Ok(Value::Array(out))
 }
@@ -406,6 +623,52 @@ pub fn expire_default_rule_cache(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn extras(doc: &DocumentMut, key: &str) -> Vec<String> {
+    strings(doc.get("tsui-extra").and_then(|t| t.get(key)))
+}
+
+fn save_extras(
+    doc: &mut DocumentMut,
+    incoming: &[String],
+    subscription: bool,
+) -> Result<(), String> {
+    let mut existing = extras(doc, "nodes");
+    if existing.is_empty() && incoming.is_empty() {
+        return Ok(());
+    }
+    if subscription {
+        let previous = extras(doc, "subscribed");
+        existing.retain(|u| !previous.contains(u));
+    }
+    let merged = merge_unique(&existing, incoming);
+    if merged.len() + strings(doc.get("nodes")).len() > MAX_NODES {
+        return Err("节点数量超限".into());
+    }
+    let extra = table(doc, "tsui-extra")?;
+    extra["nodes"] = array_of(&merged);
+    if subscription {
+        extra["subscribed"] = array_of(
+            &incoming
+                .iter()
+                .filter(|u| !existing.contains(u))
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+    }
+    Ok(())
+}
+
+fn extra_link(s: &str) -> bool {
+    s.len() <= 16384
+        && s.split_once("://").is_some_and(|(k, v)| {
+            !k.is_empty()
+                && !matches!(k, "tsubasa" | "http" | "https" | "file")
+                && k.len() < 16
+                && k.bytes().all(|b| b.is_ascii_alphanumeric())
+                && !v.is_empty()
+        })
+}
+
 /// 批量追加节点。全部校验通过后一次写入，并保持有效的活动出口。
 pub fn add_node(path: &Path, raw: &str) -> Result<Value, String> {
     let mut doc = read_doc(path)?;
@@ -420,13 +683,24 @@ pub fn add_node(path: &Path, raw: &str) -> Result<Value, String> {
     let mut added = Vec::new();
     let mut first_name = None;
     let mut skipped = 0;
-    for (index, line) in raw.lines().enumerate() {
+    let decoded = try_base64(raw);
+    let mut extra = Vec::new();
+    let previous = extras(&doc, "nodes");
+    for (index, line) in decoded.as_deref().unwrap_or(raw).lines().enumerate() {
         let uri = line.trim();
         if uri.is_empty() {
             continue;
         }
         if !links.insert(uri) {
             skipped += 1;
+            continue;
+        }
+        if extra_link(uri) {
+            if previous.iter().any(|s| s == uri) {
+                skipped += 1;
+            } else {
+                extra.push(uri.to_owned());
+            }
             continue;
         }
         let line_number = index + 1;
@@ -436,7 +710,7 @@ pub fn add_node(path: &Path, raw: &str) -> Result<Value, String> {
                 "第 {line_number} 行：节点缺少密码，且未配置全局 password"
             ));
         }
-        if !names.insert(meta.name.clone()) {
+        if !names.insert(meta.name.clone()) && !crate::config::is_proxy_config(&doc.to_string()) {
             return Err(format!("第 {line_number} 行：已存在同名节点 {}", meta.name));
         }
         if existing.len() + added.len() >= MAX_NODES {
@@ -444,6 +718,11 @@ pub fn add_node(path: &Path, raw: &str) -> Result<Value, String> {
         }
         first_name.get_or_insert(meta.name);
         added.push(uri);
+    }
+    save_extras(&mut doc, &extra, false)?;
+    if added.is_empty() && !extra.is_empty() {
+        write_doc(path, &doc)?;
+        return Ok(json!({"ok":true,"added":extra.len(),"skipped":skipped}));
     }
     let first_name = first_name.ok_or(if skipped > 0 {
         "节点链接已存在"
@@ -454,7 +733,7 @@ pub fn add_node(path: &Path, raw: &str) -> Result<Value, String> {
     let array = item
         .as_array_mut()
         .ok_or("yamabiko.toml 的 nodes 不是列表")?;
-    let count = added.len();
+    let count = added.len() + extra.len();
     for uri in added {
         array.push(uri);
     }
@@ -493,7 +772,7 @@ fn try_base64(text: &str) -> Option<String> {
     for engine in engines {
         if let Ok(bytes) = engine.decode(&compact)
             && let Ok(decoded) = String::from_utf8(bytes)
-            && decoded.contains("tsubasa://")
+            && (decoded.contains("://") || decoded.contains("proxies:"))
         {
             return Some(decoded);
         }
@@ -508,19 +787,37 @@ fn parse_subscription(body: &[u8]) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for line in text.split(['\n', '\r']) {
         let line = line.trim();
-        if line.is_empty() || !line.starts_with("tsubasa://") {
+        if extra_link(line) || (line.starts_with("tsubasa://") && parse_node(line).is_ok()) {
+            out.push(line.to_owned());
+        } else {
             continue;
         }
-        if let Err(err) = parse_node(line) {
-            return Err(format!("订阅中的节点链接无效：{err}"));
-        }
-        out.push(line.to_owned());
         if out.len() > MAX_NODES {
             return Err(format!("订阅节点数量超过 {MAX_NODES} 个"));
         }
     }
-    if out.is_empty() {
-        return Err("订阅内容中没有 tsubasa:// 节点".into());
+    #[cfg(windows)]
+    if out.is_empty() && text.contains("proxies") {
+        out = crate::tray::subscription_entries(&text, &[])?;
+    } else {
+        let extra: Vec<_> = out
+            .iter()
+            .filter(|u| !u.starts_with("tsubasa://"))
+            .cloned()
+            .collect();
+        if !extra.is_empty() {
+            let valid = match crate::tray::subscription_entries("", &extra) {
+                Ok(valid) => valid,
+                Err(_) if out.len() > extra.len() && !crate::tray::has_node_inspector() => {
+                    Vec::new()
+                }
+                Err(error) => return Err(error),
+            };
+            out.retain(|u| u.starts_with("tsubasa://") || valid.contains(u));
+        }
+    }
+    if out.is_empty() || text.starts_with('<') {
+        return Err("订阅没有可识别的有效节点".into());
     }
     Ok(out)
 }
@@ -584,8 +881,14 @@ pub fn subscribe(path: &Path, url: Option<&str>) -> Result<Value, String> {
     }
     let fetched = fetch_subscription(&url)?;
     let fetched_count = fetched.len();
-    drop(doc);
+    let (fetched, extra): (Vec<_>, Vec<_>) = fetched
+        .into_iter()
+        .partition(|u| u.starts_with("tsubasa://"));
+    let original = doc.to_string();
     let mut doc = read_doc(path)?;
+    if doc.to_string() != original {
+        return Err("下载期间配置已变化，请重新更新".into());
+    }
     let first_setup = !crate::config::has_endpoints(&doc.to_string())?;
     if !has_global_password(&doc)
         && fetched
@@ -612,6 +915,15 @@ pub fn subscribe(path: &Path, url: Option<&str>) -> Result<Value, String> {
         return Err(format!("节点数量不能超过 {MAX_NODES} 个"));
     }
     doc["nodes"] = array_of(&nodes);
+    #[cfg(windows)]
+    if !extra.is_empty()
+        || extras(&doc, "subscribed").is_empty()
+        || crate::tray::has_node_inspector()
+    {
+        save_extras(&mut doc, &extra, true)?;
+    }
+    #[cfg(not(windows))]
+    save_extras(&mut doc, &extra, true)?;
     if let Some(active) = get_str(&doc, "active") {
         let active = active.trim();
         if !active.is_empty() {
@@ -627,8 +939,14 @@ pub fn subscribe(path: &Path, url: Option<&str>) -> Result<Value, String> {
     let sub = table(&mut doc, "subscription")?;
     sub["url"] = value(url);
     sub["updated"] = value(rfc3339_now());
-    sub["nodes"] = array_of(&fetched);
-    if first_setup {
+    sub["nodes"] = array_of(
+        &fetched
+            .iter()
+            .filter(|u| !own.contains(u))
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    if first_setup && !nodes.is_empty() {
         let first_node = nodes.first().ok_or("订阅没有可用节点")?;
         merge_initial_rules(&mut doc, &parse_node(first_node)?.name)?;
     }
@@ -645,6 +963,33 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir.join("yamabiko.toml")
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn proxy_roundtrip_keeps_private_nodes_and_auth() {
+        let path = temp_config("proxy-roundtrip");
+        fs::write(
+            &path,
+            "mode='proxy'\npassword='alpha'\nexits=['original=127.0.0.1:19001']\n",
+        )
+        .unwrap();
+        add_node(&path,"tsubasa://alpha@127.0.0.1:19002#A\ntsubasa://beta@127.0.0.1:19002#A\ntrojan://private@127.0.0.1:19003#A").unwrap();
+        let main = fs::read_to_string(&path).unwrap();
+        assert!(
+            !main.contains("tsui-extra")
+                && !main.contains("nodes")
+                && !main.contains("beta")
+                && !main.contains("private")
+        );
+        let doc = read_doc(&path).unwrap();
+        assert_eq!(strings(doc.get("nodes")).len(), 3);
+        assert_eq!(strings(doc.get("exits")).len(), 2);
+        assert_eq!(extras(&doc, "nodes").len(), 1);
+        assert!(!node_list(&path).unwrap().to_string().contains("beta"));
+        write_doc(&path, &doc).unwrap();
+        assert_eq!(managed_source(&path).unwrap(), doc.to_string());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

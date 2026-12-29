@@ -87,6 +87,8 @@ export async function readDevices(): Promise<HostDevice[]> {
 }
 
 export const readProvider = () => request<Provider>('provider')
+export const probeLab = (index: number, id?:string) => request<NodeInfo>(`nodes?probe=${index}${id ? `&id=${encodeURIComponent(id)}` : ""}`)
+export const listNodes = () => request<NodeInfo[] | null>('nodes?list=1')
 export const probeNodes = () => request<{ nodes: NodeInfo[] | null; probed: boolean }>('nodes?details=1')
 interface ApplyResponse {
   restart_from?: string
@@ -159,8 +161,8 @@ async function apply<T extends ApplyResponse>(path: string, body: Record<string,
   return { ...result, ...announceApply(path, result) }
 }
 
-export async function switchExit(lane: string | null, exit: string) {
-  const result = await apply<ApplyResponse & { restart: boolean }>('switch', { lane, exit })
+export async function switchExit(lane: string | null, exit: string, id?:string) {
+  const result = await apply<ApplyResponse & { restart: boolean }>('switch', { lane, exit, id })
   if (result.restart && !result.applying && !result.applyError) {
     return { ...result, ...announceApply('switch', { apply_error: '当前面板无法重启内核' }) }
   }

@@ -27,7 +27,17 @@ pub struct Projection {
     pub proxy_address: SocketAddr,
 }
 
+#[cfg(test)]
 pub fn project(raw: &str, control: SocketAddr, active: &str) -> Result<Projection, String> {
+    project_with(raw, control, active, |_| Ok(vec![]))
+}
+
+pub fn project_with(
+    raw: &str,
+    control: SocketAddr,
+    active: &str,
+    inspect: impl FnOnce(&[String]) -> Result<Vec<Value>, String>,
+) -> Result<Projection, String> {
     let raw = raw.trim_start_matches('\u{feff}');
     let input = raw
         .parse::<DocumentMut>()
@@ -55,7 +65,52 @@ pub fn project(raw: &str, control: SocketAddr, active: &str) -> Result<Projectio
         .get("password")
         .and_then(Item::as_str)
         .unwrap_or_default();
+    let salt = input
+        .get("tsui-extra")
+        .and_then(|t| t.get("salt"))
+        .and_then(Item::as_str);
+    let identity = |raw: &str| {
+        use sha2::{Digest, Sha256};
+        static LOCAL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let key = salt.unwrap_or_else(|| {
+            LOCAL.get_or_init(|| {
+                let mut bytes = [0u8; 32];
+                getrandom::getrandom(&mut bytes).expect("randomness unavailable");
+                format!("{bytes:x?}")
+            })
+        });
+        let link = if raw.starts_with('{') {
+            raw
+        } else {
+            raw.split('#').next().unwrap_or_default()
+        };
+        let mut hash = Sha256::new();
+        hash.update(key);
+        hash.update(link);
+        if raw.starts_with("tsubasa://")
+            && url::Url::parse(raw).is_ok_and(|u| u.username().is_empty())
+        {
+            hash.update(password);
+        }
+        format!("{:x}", hash.finalize())[..24].to_owned()
+    };
     let mut entries = BTreeMap::new();
+    let mut extra = Vec::new();
+    let subscribed = |uri: &str| {
+        ["subscription", "tsui-extra"].iter().any(|key| {
+            input
+                .get(key)
+                .and_then(|t| {
+                    t.get(if *key == "subscription" {
+                        "nodes"
+                    } else {
+                        "subscribed"
+                    })
+                })
+                .and_then(Item::as_array)
+                .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(uri)))
+        })
+    };
     for uri in input
         .get("nodes")
         .and_then(Item::as_array)
@@ -63,6 +118,10 @@ pub fn project(raw: &str, control: SocketAddr, active: &str) -> Result<Projectio
         .flatten()
         .filter_map(|v| v.as_str())
     {
+        if !uri.starts_with("tsubasa://") {
+            extra.push(uri.to_owned());
+            continue;
+        }
         let Ok(mut url) = url::Url::parse(uri) else {
             continue;
         };
@@ -173,13 +232,17 @@ pub fn project(raw: &str, control: SocketAddr, active: &str) -> Result<Projectio
     let mut urls = Array::new();
     let mut names = Vec::new();
     let mut nodes = Vec::new();
-    for ((name, endpoint, transport, _), (mut url, mut supported)) in entries {
+    for ((name, endpoint, transport, original), (mut url, mut supported)) in entries {
         if name.chars().any(char::is_control) || name.len() > 256 {
             continue;
         }
+        let id = identity(url.as_str());
         let label = if counts.get(&name).copied().unwrap_or(0) > 1 {
-            supported &= endpoints.get(&(name.clone(), endpoint.clone())) == Some(&1);
-            format!("{name} [{endpoint}]")
+            if endpoints.get(&(name.clone(), endpoint.clone())) == Some(&1) {
+                format!("{name} [{endpoint}]")
+            } else {
+                format!("{name} [{endpoint} {}]", &id[..12])
+            }
         } else {
             name.clone()
         };
@@ -190,23 +253,110 @@ pub fn project(raw: &str, control: SocketAddr, active: &str) -> Result<Projectio
             urls.push(url.as_str());
             names.push(label.clone());
         }
-        nodes.push(json!({"name":label,"transport":transport,"supported":supported,"ok":false,"rtt_ms":null}));
+        nodes.push(json!({"id":id,"name":label,"transport":transport,"protocol":"Tsubasa","subscribed":subscribed(original),"supported":supported,"ok":false,"rtt_ms":null}));
     }
+    for uri in input
+        .get("tsui-extra")
+        .and_then(|t| t.get("nodes"))
+        .and_then(Item::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str())
+    {
+        if !extra.iter().any(|e| e == uri) {
+            extra.push(uri.to_owned());
+        }
+    }
+    let checked = if extra.is_empty() {
+        vec![]
+    } else {
+        inspect(&extra)?
+    };
+    let managed = !checked.is_empty();
+    for (i, uri) in extra.iter().enumerate() {
+        let meta = checked.get(i).unwrap_or(&Value::Null);
+        let kind =
+            meta["kind"]
+                .as_str()
+                .unwrap_or_else(|| match uri.split_once("://").map(|p| p.0) {
+                    Some(
+                        k @ ("vmess" | "vless" | "ss" | "trojan" | "anytls" | "hy2" | "hysteria2"),
+                    ) => k,
+                    _ => "unknown",
+                });
+        let endpoint = meta["server"].as_str().unwrap_or("");
+        let title = meta["name"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                if uri.starts_with('{') {
+                    None
+                } else {
+                    uri.rsplit_once('#').map(|v| v.1)
+                }
+            })
+            .unwrap_or(kind);
+        let label = if endpoint.is_empty() {
+            format!("{title} [{kind} #{}]", i + 1)
+        } else {
+            format!("{title} [{kind} {endpoint}]")
+        };
+        let id = identity(uri);
+        let duplicate = checked
+            .iter()
+            .filter(|other| {
+                other["name"] == meta["name"]
+                    && other["server"] == meta["server"]
+                    && other["kind"] == meta["kind"]
+            })
+            .count()
+            > 1;
+        let label = if duplicate {
+            format!("{label} [{}]", &id[..12])
+        } else {
+            label
+        };
+        let unique = !nodes.iter().any(|n| n["name"] == label);
+        let supported = meta.is_object() && unique && label.len() <= 256;
+        let reason = if supported {
+            ""
+        } else if !managed {
+            "需新版 TsuLab"
+        } else if !unique {
+            "节点标识重复"
+        } else if kind == "unknown" {
+            "协议不支持"
+        } else {
+            "格式或参数不兼容"
+        };
+        if supported {
+            urls.push(uri.as_str());
+            names.push(label.clone());
+        }
+        nodes.push(json!({"id":id,"name":label,"transport":kind,"protocol":kind,"supported":supported,"reason":reason,"subscribed":subscribed(uri),"ok":false,"rtt_ms":null}));
+    }
+    let previous = input
+        .get("active")
+        .and_then(Item::as_str)
+        .unwrap_or_default();
+    let active = if active.is_empty() { previous } else { active };
+    let selected = |key: &str| {
+        nodes
+            .iter()
+            .find(|node| node["supported"] == true && node["id"] == key)
+            .and_then(|node| node["name"].as_str())
+    };
+    let active = if let Some(id) = active.strip_prefix("@tsui:") {
+        selected(id).ok_or("所选节点已变化，请重新选择")?
+    } else {
+        active
+    };
     let current = if active.is_empty() {
-        let previous = input
-            .get("active")
-            .and_then(Item::as_str)
-            .unwrap_or_default();
         names
             .iter()
-            .find(|name| name.as_str() == previous)
-            .or_else(|| {
-                names
-                    .iter()
-                    .find(|name| Some(name.as_str()) == legacy_default)
-            })
+            .find(|name| Some(name.as_str()) == legacy_default)
             .or_else(|| names.first())
-            .ok_or("没有可用于 TsuLab 的基础 Tsubasa 节点，请先导入兼容节点")?
+            .ok_or("没有可用于 TsuLab 的兼容节点")?
     } else {
         names
             .iter()
@@ -218,7 +368,15 @@ pub fn project(raw: &str, control: SocketAddr, active: &str) -> Result<Projectio
     config["socks-listen"] = value(listen.to_string());
     config["control"] = value(control.to_string());
     config["nodes"] = value(urls);
+    if managed {
+        config["managed-names"] = value(names.iter().map(String::as_str).collect::<Array>());
+    }
     config["active"] = value(current.as_str());
+    if salt.is_some() {
+        for node in &mut nodes {
+            node["persistent"] = json!(true);
+        }
+    }
     Ok(Projection {
         config,
         nodes,
@@ -273,6 +431,44 @@ nodes = ["tsubasa://127.0.0.1:22880#pilot", "tsubasa://127.0.0.1:22881?transport
         assert!(project(raw, port, "other").is_err());
         assert!(project(&raw.replace("proxy", "adapter"), port, "pilot").is_err());
         assert_eq!(LABEL, "TsuLab（Rust · 实验性）");
+    }
+
+    #[test]
+    fn mixed_projection_keeps_ownership_and_isolates_rejected_entries() {
+        let raw = r#"mode="proxy"
+nodes=["tsubasa://fixture@127.0.0.1:443#A"]
+[subscription]
+nodes=["tsubasa://fixture@127.0.0.1:443#A","tsubasa://old@127.0.0.1:443#deleted"]
+[tsui-extra]
+nodes=["trojan://fixture@127.0.0.1:444#A","unknown://invalid#Bad"]
+"#;
+        let p = project_with(raw, "127.0.0.1:19361".parse().unwrap(), "A", |entries| {
+            assert_eq!(entries.len(), 2);
+            Ok(vec![
+                json!({"name":"A","kind":"trojan","server":"127.0.0.1:444"}),
+                Value::Null,
+            ])
+        })
+        .unwrap();
+        assert_eq!(p.nodes.len(), 3);
+        assert_eq!(p.nodes[0]["subscribed"], true);
+        assert_eq!(p.nodes[2]["supported"], false);
+        assert_eq!(p.config["managed-names"].as_array().unwrap().len(), 2);
+        assert!(p.config.get("subscription").is_none());
+    }
+
+    #[test]
+    fn different_credentials_keep_distinct_runtime_names() {
+        let raw = r#"mode="proxy"
+nodes=["tsubasa://alpha@127.0.0.1:443#A","tsubasa://beta@127.0.0.1:443#A"]
+[tsui-extra]
+salt="fixture"
+"#;
+        let p = project(raw, "127.0.0.1:19361".parse().unwrap(), "").unwrap();
+        assert_eq!(p.config["nodes"].as_array().unwrap().len(), 2);
+        assert_ne!(p.nodes[0]["id"], p.nodes[1]["id"]);
+        assert_ne!(p.nodes[0]["name"], p.nodes[1]["name"]);
+        assert!(!json!(p.nodes).to_string().contains("alpha"));
     }
 
     #[test]

@@ -212,6 +212,71 @@ fn with_config<T>(
     f(&path)
 }
 
+fn inspect(exe: &Path, entries: &[String]) -> Result<Vec<Value>, String> {
+    let payload = serde_json::to_vec(entries).map_err(|_| "节点序列化失败")?;
+    pipe_nodes(exe, "--inspect-nodes", payload, Some(entries.len()))
+}
+
+pub(crate) fn subscription_entries(body: &str, entries: &[String]) -> Result<Vec<String>, String> {
+    let exe = std::env::current_exe()
+        .map_err(|_| "无法定位内核")?
+        .with_file_name("tsu-lab.exe");
+    if matches!(version(&exe)?.as_str(), "0.1.2" | "0.1.1" | "0.1.0") {
+        return Err("请升级 TsuLab 至 0.1.3".into());
+    }
+    if entries.is_empty() {
+        return pipe_nodes(&exe, "--split-mihomo", body.as_bytes().to_vec(), None)?
+            .into_iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| "无效节点响应".to_owned())
+            })
+            .collect();
+    }
+    let checked = inspect(&exe, entries)?;
+    Ok(entries
+        .iter()
+        .zip(checked)
+        .filter(|(_, meta)| meta.is_object())
+        .map(|(s, _)| s.clone())
+        .collect())
+}
+
+fn pipe_nodes(
+    exe: &Path,
+    flag: &str,
+    payload: Vec<u8>,
+    count: Option<usize>,
+) -> Result<Vec<Value>, String> {
+    let mut child = command(exe)
+        .arg(flag)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|_| "无法启动节点检查")?;
+    let mut stdin = child.stdin.take().ok_or("无法写入节点")?;
+    let mut stdout = child.stdout.take().ok_or("无法读取节点")?;
+    let writer = thread::spawn(move || stdin.write_all(&payload));
+    let reader = thread::spawn(move || {
+        serde_json::from_reader::<_, Vec<Value>>((&mut stdout).take(8 * 1024 * 1024))
+    });
+    if !wait(&mut child, Duration::from_secs(5))?.success() {
+        return Err("节点检查失败".into());
+    }
+    writer
+        .join()
+        .ok()
+        .and_then(Result::ok)
+        .ok_or("无法发送节点")?;
+    reader
+        .join()
+        .ok()
+        .and_then(Result::ok)
+        .filter(|v| count.is_none_or(|n| v.len() == n))
+        .ok_or("节点检查响应无效".into())
+}
+
 impl Plan {
     pub(super) fn prepare(exe: &Path, raw: &str, active: &str) -> Result<Self, String> {
         let version = version(exe)?;
@@ -224,7 +289,13 @@ impl Plan {
             config,
             nodes,
             proxy_address,
-        } = lab::project(raw, address, active)?;
+        } = lab::project_with(raw, address, active, |entries| {
+            if matches!(version.as_str(), "0.1.2" | "0.1.1" | "0.1.0") {
+                Ok(vec![])
+            } else {
+                inspect(exe, entries)
+            }
+        })?;
         with_config(&config, |path| {
             let mut child = command(exe)
                 .arg("--config")
@@ -245,6 +316,14 @@ impl Plan {
             address,
             proxy_address,
         })
+    }
+
+    pub(super) fn selection_key(&self, name: &str) -> String {
+        self.nodes
+            .iter()
+            .find(|n| n["name"] == name && n["persistent"] == true && n["supported"] == true)
+            .and_then(|n| n["id"].as_str())
+            .map_or_else(|| name.to_owned(), |id| format!("@tsui:{id}"))
     }
 
     pub(super) fn set_active(&mut self, name: &str) {

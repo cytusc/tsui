@@ -4,6 +4,13 @@
 
 mod elevated;
 mod lab_process;
+pub(crate) use lab_process::subscription_entries;
+pub(crate) fn has_node_inspector() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| lab_process::version(&p.with_file_name("tsu-lab.exe")).ok())
+        .is_some_and(|v| !matches!(v.as_str(), "0.1.0" | "0.1.1" | "0.1.2"))
+}
 pub(crate) mod local_control;
 mod pilot;
 
@@ -1095,6 +1102,10 @@ pub(crate) fn pilot_preferred() -> bool {
 
 pub(crate) fn pilot_selected() -> bool {
     SHARED.get().is_some_and(pilot::selected)
+}
+
+pub(crate) fn pilot_probe(index: usize, id: Option<&str>) -> Result<Value, String> {
+    pilot::probe(SHARED.get().ok_or("TsuLab 未运行")?, index, id)
 }
 
 pub(crate) fn pilot_get(route: &str, details: bool) -> Option<Result<Value, String>> {

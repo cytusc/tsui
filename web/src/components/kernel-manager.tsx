@@ -180,7 +180,7 @@ export function KernelManager({ disabled }: { disabled: boolean }) {
           </div>
           <div className="mt-0.5 text-[11.5px] text-muted-foreground">
             {pilotRuntime ? (pilotRuntime.installed ? `已侧载 ${pilotRuntime.version ?? ''}` : '将 tsu-lab.exe 放到 TSUI 同目录') : '状态未知'}
-            {' · 回环代理 · TCP 目标 · 基础 Tsubasa'}
+                  {' · 回环代理 · TCP 目标 · '}{pilotRuntime?.version === '0.1.2' ? '基础 Tsubasa' : '实验性多协议出站'}
           </div>
           {pilotRuntime?.error && <p className="text-xs text-destructive">{pilotRuntime.error}</p>}
         </div>
@@ -192,7 +192,7 @@ export function KernelManager({ disabled }: { disabled: boolean }) {
       <ConfirmDialog open={!!selection} onOpenChange={open => { if (!open && !selecting) setSelection(undefined) }}
         title={selection === 'stop' ? '停止 TsuLab' : '确认更换或启动内核'}
         confirmLabel={selection === 'stop' ? '停止' : '继续'} onConfirm={select}
-        description="操作可能短暂中断连接。TsuLab 试点要求代理模式与兼容的基础 Tsubasa 节点。" />
+            description="操作可能短暂中断连接。TsuLab 要求代理模式与兼容节点。" />
       <ListFoot><span role="status">{message || (!runtime ? '未获取内核状态，请确认已连接并刷新页面。' : !runtime.managed
         ? '当前为外部内核，请通过托盘或受管网关切换。' : '已安装的内核可离线切换，配置和分流保持不变。')}</span></ListFoot>
       <ConfirmDialog open={!!target} onOpenChange={open => { if (!open) setTarget(undefined) }}

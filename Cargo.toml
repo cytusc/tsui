@@ -1,7 +1,7 @@
 [package]
 name = "tsubasa-tui"
 default-run = "tsubasa-tui"
-version = "0.2.13"
+version = "0.2.14"
 edition = "2024"
 description = "Rust terminal client and Linux IPv4 gateway tools for yamabiko"
 repository = "https://github.com/cytusc/tsui"
