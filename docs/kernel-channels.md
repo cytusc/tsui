@@ -37,7 +37,9 @@ Yamabiko 的 transport.lock 固定传输库完整提交。同步上游后检查 
 
 ## 安装与更新
 
-在设置页的内核管理中查看当前渠道。只有 Windows 托盘管理的内核和 Linux 受管网关允许切换。外部 Web 面板只读。托盘菜单只查询运行中内核所属的渠道。Windows 本地沿用 `yamabiko.exe`，Linux 沿用 `/opt/tsu/yamabiko`，不改节点与专用分流。网关一键安装会自动下载并校验内核，手动部署时由 `YAMABIKO` 指定内核路径。
+在设置页的内核管理中查看当前渠道。Windows 托盘和 Linux 网关可切换两个受管 Yamabiko 渠道。外部 Web 面板只读。Windows 使用 `yamabiko.exe`，Linux 使用 `/opt/tsu/yamabiko`。网关一键安装会自动下载并校验内核，手动部署时由 `YAMABIKO` 指定内核路径。
+
+Windows 托盘还可从原内核管理入口选择 [本地侧载的 TsuLab](tsu-lab-pilot.md)。它有独立的 EXE、配置和进程，当前以实验性回环代理提供。
 
 官方来源为 AFK-in-RL/yamabiko，自编译来源为 cytusc/yamabiko。下载安装和检查更新时只选 GitHub 最新正式 Release，匹配当前操作系统、架构和发行版本。必须有 GitHub 提供的 SHA256，预发布、草稿和跨渠道标签均不参与自动选择。此校验不替代独立的发行者签名。
 
@@ -46,6 +48,8 @@ Yamabiko 的 transport.lock 固定传输库完整提交。同步上游后检查 
 切换使用同目录 .next 与 .previous 暂存。版本和活跃路径检查失败会尝试恢复原文件，成功后清除旧文件。Linux 由独立 systemd 定时任务执行，Web 会随网关重启。可通过 journalctl -u tsu-kernel-switch 诊断。遇到断电或主机重启导致的遗留文件时，先核实运行进程、文件摘要和服务状态，再决定恢复哪个文件。不要直接清除尚未验证的 .previous。
 
 Windows 打包默认获取官方最新稳定版归档并校验 GitHub 发布的 SHA256。定制时同时设置 YAMABIKO_ZIP、YAMABIKO_VERSION 和 YAMABIKO_SHA256。内核精简包不含 Flutter 和 Wintun，TSUI 打包时单独提供 Wintun。已安装的旧 TSUI 仍使用旧更新逻辑。
+
+2026-12-28 的独立 Windows x64 Release 试点在 Chrome 确认三个入口，并完成 TsuLab 的受管冷启动与停止。当日 GitHub 正式发行接口报告官方 `v313.42` 和自编译 `v313.05-perf.4`，两者均有 `windows-amd64.zip` 和摘要元数据。发行附件本体的 SHA-256 验证在该环境受限，两种 Yamabiko 的运行身份、真实六向切换和缓存隔离待验收。试点 ZIP 只提供 TSUI、TsuLab 和 Web 资源，Yamabiko 走本节所述的正式来源及校验流程。
 
 ## 传输开关
 

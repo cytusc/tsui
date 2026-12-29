@@ -10,6 +10,8 @@ pub mod home;
 mod host;
 #[cfg(any(windows, target_os = "linux"))]
 mod kernel;
+#[cfg(any(windows, test))]
+mod lab;
 pub mod offline;
 pub mod preview;
 pub mod rules;

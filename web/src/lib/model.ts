@@ -52,9 +52,12 @@ export interface Status {
   exits?: string[]
   version?: string
   runtime?: string
+  kernel?: "tsu-lab"
+  offline?: boolean
+  error?: string
   setup_required?: boolean
   waiting?: { name: string; problem: string }
-  stats: { bytes_down: number; bytes_up: number; rtt_ms: number | null }
+  stats: { bytes_down: number; bytes_up: number; rtt_ms: number | null; active_connections?: number; total_connections?: number }
   lanes: LaneStatus[]
   servers?: ServerStatus[]
   names?: NamesStats
@@ -167,6 +170,7 @@ export interface Provider {
 export type NodeProbeState = 'ok' | 'flaky' | 'down'
 
 export interface NodeInfo {
+  supported?: boolean
   name: string
   transport: string
   ok: boolean

@@ -148,6 +148,7 @@ export function ProviderView() {
     busy,
     online,
     setupRequired,
+    pilot,
     localConfig,
     refresh,
     probeNodes,
@@ -181,7 +182,7 @@ export function ProviderView() {
   useEffect(() => {
     if (!online) return
     if (!nodesProbed || Date.now() - probedAtMs > NODE_PROBE_TTL_MS) void probeNodes()
-  }, [online, nodesProbed, probedAtMs, probeNodes])
+  }, [online, nodesProbed, probedAtMs, probeNodes, pilot])
 
   const stats = useMemo(() => {
     const ok = nodes.filter((n) => n.ok && n.rtt_ms != null)
@@ -378,7 +379,7 @@ export function ProviderView() {
                 },
               ]}
             />
-            <Button size="sm" variant="secondary" disabled={nodesProbing || probingNode !== null} onClick={() => void probeNodes()}>
+            <Button size="sm" variant="secondary" disabled={pilot || nodesProbing || probingNode !== null} onClick={() => void probeNodes()}>
               <RefreshCw className={cn('size-3.5', nodesProbing && 'animate-spin')} /> {probingLabel}
             </Button>
           </div>
@@ -421,7 +422,7 @@ export function ProviderView() {
                     <Plus className="size-3.5" /> 添加节点
                   </Button>
                 ) : (
-                  <Button size="sm" onClick={() => void probeNodes()}>开始探测</Button>
+                  <Button size="sm" disabled={pilot} onClick={() => void probeNodes()}>开始探测</Button>
                 )}
               </div>
             </Empty>
@@ -436,7 +437,7 @@ export function ProviderView() {
             </div>
             {nodes.map((n) => {
               const testing = probingNode?.name === n.name ? probingNode : null
-              const testDisabled = !online || nodesProbing || probingNode !== null
+              const testDisabled = pilot || !online || nodesProbing || probingNode !== null
               return (
                 <div
                   key={n.name}
@@ -453,7 +454,7 @@ export function ProviderView() {
                   </span>
                   <Badge plain className="hidden w-[72px] shrink-0 justify-center font-mono sm:inline-flex">{n.transport}</Badge>
                   <span className="flex shrink-0 justify-end text-right sm:w-[160px]">
-                    <ProbeReadout node={n} online={online} nodesProbed={nodesProbed} probing={nodesProbing} testing={testing} />
+                    {pilot ? <span className="text-xs text-muted-foreground">{n.supported ? '兼容 · 未探测' : '试点暂不可用'}</span> : <ProbeReadout node={n} online={online} nodesProbed={nodesProbed} probing={nodesProbing} testing={testing} />}
                   </span>
                   <span className="flex w-8 shrink-0 justify-center">
                     <Button
@@ -475,8 +476,8 @@ export function ProviderView() {
           <div className="grid grid-cols-1 gap-2.5 p-3 sm:grid-cols-2 xl:grid-cols-3">
             {nodes.map((n) => {
               const testing = probingNode?.name === n.name ? probingNode : null
-              const testDisabled = !online || nodesProbing || probingNode !== null
-              const status = cardStatus(n, online, nodesProbed, nodesProbing, testing)
+              const testDisabled = pilot || !online || nodesProbing || probingNode !== null
+              const status = pilot ? { label: n.supported ? '兼容 · 未探测' : '试点暂不可用', tone: 'text-muted-foreground' } : cardStatus(n, online, nodesProbed, nodesProbing, testing)
               return (
                 <div
                   key={n.name}
@@ -529,7 +530,7 @@ export function ProviderView() {
         )}
 
         <ListFoot>
-          {online
+          {pilot ? 'TsuLab 可使用兼容的基础 Tsubasa 节点。TSUI 继续管理原始节点与订阅。' : online
             ? '延迟来自握手探测，每个节点连续测 3 次取最优；可点行尾按钮单独测试，或点右上角重新探测全部节点。本轮 3 次均未测通但近期可用过会标为波动并保留上次 RTT。'
             : '内核离线时显示本地 yamabiko.toml 中的节点与订阅；启动内核后自动进行握手探测。'}
         </ListFoot>

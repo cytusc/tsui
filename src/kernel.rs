@@ -229,8 +229,18 @@ fn write_binary(next: &Path, data: &[u8]) -> Result<()> {
 fn switch(
     core: &Path,
     tag: &str,
+    stop: impl FnMut() -> Result<()>,
+    start: impl FnMut(Option<&str>) -> Result<()>,
+) -> Result<()> {
+    switch_transaction(core, tag, stop, start, None)
+}
+
+fn switch_transaction(
+    core: &Path,
+    tag: &str,
     mut stop: impl FnMut() -> Result<()>,
     mut start: impl FnMut(Option<&str>) -> Result<()>,
+    mut commit: Option<&mut dyn FnMut() -> Result<()>>,
 ) -> Result<()> {
     let next = core.with_extension("next");
     let old = core.with_extension("previous");
@@ -238,6 +248,15 @@ fn switch(
     if old.exists() || !next.is_file() {
         return Err("内核暂存状态异常".into());
     }
+    let previous_marker = if commit.is_some() {
+        match fs::read(&marker) {
+            Ok(bytes) => Some(bytes),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(io(err)),
+        }
+    } else {
+        None
+    };
     stop()?;
     if let Err(e) = fs::rename(core, &old) {
         start(None)?;
@@ -249,7 +268,19 @@ fn switch(
         .and_then(|_| {
             let tmp = marker.with_extension("version.tmp");
             fs::write(&tmp, format!("{tag}\n")).map_err(io)?;
-            fs::rename(tmp, &marker).map_err(io)
+            fs::rename(&tmp, &marker).map_err(io)?;
+            if let Some(commit) = commit.as_mut()
+                && let Err(error) = commit()
+            {
+                let restore = if let Some(bytes) = &previous_marker {
+                    fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, &marker))
+                } else {
+                    fs::remove_file(&marker)
+                };
+                restore.map_err(|err| format!("{error}，恢复原版本标记失败：{err}"))?;
+                return Err(error);
+            }
+            Ok(())
         });
     if let Err(e) = result {
         if core.exists() {
@@ -270,14 +301,31 @@ fn live(base: &str) -> Result<Value> {
     );
     v.map_err(|_| "无法读取正在运行的内核".to_string())
 }
+fn runtime_version(base: &str) -> Result<String> {
+    #[cfg(windows)]
+    if crate::tray::pilot_selected() {
+        return crate::tray::pilot_legacy_version().ok_or("缺少上一个 Yamabiko 版本".into());
+    }
+    live(base)?["version"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or("缺少运行版本".into())
+}
+
 pub fn snapshot(base: &str, managed: bool) -> Result<Value> {
-    let status = live(base)?;
-    let v = status["version"].as_str().ok_or("缺少运行版本")?;
+    let version = runtime_version(base)?;
+    let v = version.as_str();
     let mut local = serde_json::Map::new();
     if managed {
         let core = managed_core()?;
+        #[cfg(windows)]
+        let include_all = crate::tray::pilot_selected();
+        #[cfg(not(windows))]
+        let include_all = false;
         for source in ["official", "custom"] {
-            if let Some(info) = installed(&core, source).filter(|s| !newer(v, &s.version)) {
+            if let Some(info) =
+                installed(&core, source).filter(|s| include_all || !newer(v, &s.version))
+            {
                 local.insert(source.to_owned(), json!(info));
             }
         }
@@ -309,17 +357,43 @@ pub fn windows_switch(
 ) -> Result<()> {
     switch(core, tag, stop, |expected| {
         start()?;
-        if let Some(tag) = expected {
-            for _ in 0..25 {
-                if live(base).is_ok_and(|v| healthy(&v, tag)) {
-                    return Ok(());
-                }
-                std::thread::sleep(Duration::from_secs(1));
-            }
-            return Err("版本或路径验证超时".into());
-        }
-        Ok(())
+        expected.map_or(Ok(()), |tag| wait_healthy(base, tag))
     })
+}
+
+#[cfg(windows)]
+fn wait_healthy(base: &str, tag: &str) -> Result<()> {
+    for _ in 0..25 {
+        if live(base).is_ok_and(|v| healthy(&v, tag)) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    Err("版本或路径验证超时".into())
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_switch_from_pilot(
+    core: &Path,
+    base: &str,
+    tag: &str,
+    stop: impl FnMut() -> Result<()>,
+    mut start: impl FnMut() -> Result<()>,
+    mut commit: impl FnMut() -> Result<()>,
+) -> Result<()> {
+    switch_transaction(
+        core,
+        tag,
+        stop,
+        |expected| {
+            if let Some(tag) = expected {
+                start()?;
+                wait_healthy(base, tag)?;
+            }
+            Ok(())
+        },
+        Some(&mut commit),
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -510,6 +584,23 @@ fn prepare_switch(core: &Path, current: &str, tag: &str, data: &[u8]) -> Result<
     stage(core, data)
 }
 
+#[cfg(windows)]
+pub(crate) fn select_installed(source: &str, base: &str) -> Result<()> {
+    let current = runtime_version(base)?;
+    let core = managed_core()?;
+    let target = installed(&core, source).ok_or("该渠道尚无已缓存版本，请先在 Web 面板下载安装")?;
+    manage(
+        source,
+        base,
+        Action::Confirm {
+            from: &current,
+            tag: &target.version,
+            hash: &target.hash,
+        },
+    )?;
+    Ok(())
+}
+
 pub fn install(source: &str, tag: &str, base: &str) -> Result<Value> {
     manage(source, base, Action::Install(tag))
 }
@@ -524,8 +615,8 @@ pub fn manage(source: &str, base: &str, action: Action<'_>) -> Result<Value> {
     if Path::new(PENDING).exists() || base != "http://127.0.0.1:19349" {
         return Err("需要已启动的受管网关".into());
     }
-    let status = live(base)?;
-    let current = status["version"].as_str().ok_or("缺少运行版本")?;
+    let version = runtime_version(base)?;
+    let current = version.as_str();
     let active = channel(current)?;
     let (tag, data) = match action {
         Action::Confirm { from, tag, hash } => {
@@ -582,6 +673,36 @@ pub fn manage(source: &str, base: &str, action: Action<'_>) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidecar_commit_failure_restores_either_resident_channel() {
+        let dir = std::env::temp_dir().join(format!("tsui-pilot-rollback-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let core = dir.join("yamabiko.exe");
+        let marker = dir.join("yamabiko.version");
+        for (resident, target) in [("v310.34", "v310.34-perf.1"), ("v310.34-perf.1", "v310.34")] {
+            fs::write(&core, resident).unwrap();
+            fs::write(&marker, resident).unwrap();
+            fs::write(core.with_extension("next"), target).unwrap();
+            let started = std::cell::RefCell::new(Vec::new());
+            let result = switch_transaction(
+                &core,
+                target,
+                || Ok(()),
+                |tag| {
+                    started.borrow_mut().push(tag.map(str::to_owned));
+                    Ok(())
+                },
+                Some(&mut || Err("test write failure".into())),
+            );
+            assert!(result.unwrap_err().contains("test write failure"));
+            assert_eq!(fs::read_to_string(&core).unwrap(), resident);
+            assert_eq!(fs::read_to_string(&marker).unwrap(), resident);
+            assert_eq!(*started.borrow(), [Some(target.to_owned()), None]);
+            assert!(!core.with_extension("previous").exists());
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn local_switch_survives_restart_and_round_trip() {
         let dir = std::env::temp_dir().join(format!("tsui-local-{}", std::process::id()));

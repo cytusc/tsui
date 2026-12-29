@@ -530,6 +530,7 @@ export function Settings({ gatewayMode, draft, setDraft }: {
   const {
     fields,
     status,
+    pilot,
     errors,
     intervalSec,
     setIntervalSec,
@@ -586,11 +587,15 @@ export function Settings({ gatewayMode, draft, setDraft }: {
     }
   }, [gatewayMode, gatewayTools, status?.runtime, setDns, setDnsBusy])
 
-  if (!fields)
+  if (pilot || !fields)
     return (
       <div className="animate-page-in mx-auto flex w-full max-w-[860px] flex-col gap-3">
-        <p className="px-0.5 text-xs text-muted-foreground">正在读取已保存配置…</p>
-        {errors.fields ? (
+        <KernelManager disabled={busy || Object.keys(draft).length > 0} />
+        {pilot ? (
+          <p className="rounded-xl border border-line bg-card px-3.5 py-2.5 text-xs text-muted-foreground">
+            TsuLab 使用回环 HTTP CONNECT 和 SOCKS5。UDP 目标、TUN、DNS 设置、分流、网关、系统代理和高级参数未纳入试点。
+          </p>
+        ) : errors.fields ? (
           <div className="flex items-center justify-between gap-3 rounded-xl border border-line bg-amber-soft px-3.5 py-2.5 text-xs text-amber">
             <span>配置读取失败：{errors.fields}</span>
             <Button size="sm" variant="secondary" onClick={() => void refresh(['fields'])}>重试</Button>

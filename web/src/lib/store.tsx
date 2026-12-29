@@ -18,6 +18,7 @@ export interface Feed {
 
 interface Store {
   status: api.Status | null
+  pilot: boolean
   fields: api.Fields | null
   provider: api.Provider | null
   nodes: api.NodeInfo[]
@@ -47,6 +48,7 @@ interface Store {
   setDns: (d: api.DnsPanel | null) => void
   setDnsBusy: (b: boolean) => void
   refresh: (keys: Key[], watch?: boolean) => Promise<void>
+  duringKernelChange: <T>(job: () => Promise<T>) => Promise<T>
   reloadConfig: () => Promise<boolean>
   gatewayTools: boolean
   localConfig: boolean
@@ -62,7 +64,7 @@ interface Store {
  * 新对象；外壳（App.tsx 的 Shell）若订阅整个 store，就会跟着每 tick 全量重渲染并连带当前页面，
  * 而它实际不读任何高频字段。拆出这份小 context 后，外壳只在 refresh/开关真变了时才重渲染。
  */
-export type StoreMeta = Pick<Store, 'refresh' | 'gatewayMode' | 'gatewayTools'>
+export type StoreMeta = Pick<Store, 'refresh' | 'gatewayMode' | 'gatewayTools' | 'pilot'>
 const MetaCtx = createContext<StoreMeta | null>(null)
 
 const Ctx = createContext<Store | null>(null)
@@ -239,6 +241,10 @@ function finalizeNodes(
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<api.Status | null>(null)
+  const [pilot, setPilot] = useState(false)
+  const pilotRef = useRef(false)
+  const kernelGeneration = useRef(0)
+  const kernelChanging = useRef(false)
   const [connections, setConnections] = useState<api.Conn[]>([])
   const [names, setNames] = useState<api.DnsDecision[]>([])
   const [namesEnabled, setNamesEnabled] = useState<boolean>()
@@ -295,6 +301,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const savedRevision = useRef(0)
   const applying = useRef<{ from: string; controller: AbortController } | null>(null)
   const seenRuntime = useRef<string | undefined>(undefined)
+  const seenVersion = useRef<string | undefined>(undefined)
   const pendingRuntime = useRef<string | undefined>(undefined)
   const acceptSavedEdits = useCallback((edits: api.FieldChange[]) => {
     savedRevision.current++
@@ -320,12 +327,45 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setErrors((e) => (e[key] === undefined ? e : { ...e, [key]: undefined }))
   }, [])
 
+  const invalidateProbes = useCallback(() => {
+    probeSequence.current++
+    probeInFlight.current = null
+    nodeProbeInFlight.current = null
+    setNodesProbing(false)
+    setProbeProgress(null)
+    setProbingNode(null)
+  }, [])
   const loadKey = useCallback(async (k: Key) => {
+    const generation = kernelGeneration.current
     try {
       switch (k) {
         case 'status': {
           const s = await api.readStatus()
+          if (generation !== kernelGeneration.current) return
+          const nextPilot = s.kernel === 'tsu-lab'
           const runtimeChanged = Boolean(seenRuntime.current && s.runtime && s.runtime !== seenRuntime.current)
+          const versionChanged = Boolean(seenVersion.current && s.version && seenVersion.current !== s.version)
+          if (s.version) seenVersion.current = s.version
+          if (nextPilot !== pilotRef.current || versionChanged || (nextPilot && runtimeChanged)) {
+            pilotRef.current = nextPilot
+            setPilot(nextPilot)
+            kernelGeneration.current++
+            invalidateProbes()
+            domainCache.current.clear()
+            namesRef.current = []
+            setNames([])
+            setNamesEnabled(undefined)
+            setDomainsByAddress(new Map())
+            setFields(null)
+            setConnections([])
+            setNodes([])
+            setLogs([])
+            logNext.current = 0
+            setRateHistory([])
+            setProvider(null)
+            setRates({ down: 0, up: 0 })
+            sample.current = null
+          }
           if (s.runtime) {
             seenRuntime.current = s.runtime
             if (!applying.current && pendingRuntime.current && s.runtime !== pendingRuntime.current) {
@@ -339,7 +379,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             setProbedAtMs(0)
           }
           setSetupRequired(Boolean(s.setup_required))
-          if (s.setup_required) {
+          if (s.setup_required || s.offline) {
             setStatus(null)
             setOnline(false)
             lastGood.current.clear()
@@ -347,7 +387,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             setProbedAtMs(0)
             setRates({ down: 0, up: 0 })
             sample.current = null
-            clearError('status')
+            if (s.offline) setErrors((e) => ({ ...e, status: s.error ?? 'TsuLab 已停止' }))
+            else clearError('status')
             break
           }
           setStatus(s)
@@ -388,12 +429,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         case 'connections': {
           const next = await api.readConnections()
+          if (generation !== kernelGeneration.current) return
           setConnections((prev) => (sameConnections(prev, next) ? prev : next))
           clearError('connections')
           break
         }
         case 'names': {
           const { enabled, recent } = await api.readNames()
+          if (generation !== kernelGeneration.current) return
           if (!sameNames(namesRef.current, recent)) {
             namesRef.current = recent
             setNames(recent)
@@ -467,6 +510,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case 'events': {
           try {
             const next = await api.readEvents()
+            if (generation !== kernelGeneration.current) return
             setEvents((prev) => (sameEvents(prev, next) ? prev : next))
           } catch {
             /* 网关事件读取失败时保留旧结果，不打断页面轮询 */
@@ -476,6 +520,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case 'logs': {
           const prevNext = logNext.current
           const { lines, next } = await api.readLogs(prevNext)
+          if (generation !== kernelGeneration.current) return
           // 内核重启后环形日志编号回退：清空重读，避免 /logs?after=N 永远为空。
           if (next < prevNext) {
             logNext.current = 0
@@ -493,20 +538,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         case 'fields': {
           const revision = savedRevision.current
-          setFields(await api.readFields())
+          const next = await api.readFields()
+          if (generation !== kernelGeneration.current) return
+          setFields(next)
           if (revision === savedRevision.current) setSavedEdits((edits) => Object.keys(edits).length ? {} : edits)
           clearError('fields')
           break
         }
-        case 'provider':
-          setProvider(await api.readProvider())
+        case 'provider': {
+          const next = await api.readProvider()
+          if (generation !== kernelGeneration.current) return
+          setProvider(next)
           clearError('provider')
           break
+        }
         case 'nodes':
         case 'domains':
           break
       }
     } catch {
+      if (generation !== kernelGeneration.current) return
       if (k === 'status') {
         setOnline(false)
         lastGood.current.clear()
@@ -519,14 +570,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const message = '控制接口不可达或超时'
       setErrors((e) => (e[k] === message ? e : { ...e, [k]: message }))
     }
-  }, [clearError])
+  }, [clearError, invalidateProbes])
 
   const fetchKey = useCallback(async (k: Key, fresh = false) => {
+    const generation = kernelGeneration.current
+    if (kernelChanging.current) return
     if (fresh) await pending.current.get(k)
+    if (kernelChanging.current || generation !== kernelGeneration.current) return
     const running = pending.current.get(k)
     if (running) return running
     const request = loadKey(k).finally(() => {
-      pending.current.delete(k)
+      if (pending.current.get(k) === request) pending.current.delete(k)
     })
     pending.current.set(k, request)
     await request
@@ -539,6 +593,22 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
     [fetchKey],
   )
+
+  const duringKernelChange = useCallback(async <T,>(job: () => Promise<T>): Promise<T> => {
+    if (kernelChanging.current) throw new Error('内核切换进行中，请稍候')
+    kernelChanging.current = true
+    kernelGeneration.current++
+    pending.current.clear()
+    invalidateProbes()
+    try {
+      return await job()
+    } finally {
+      // 等实际运行内核确认后再恢复轮询，失败回退也走同一流程。
+      await loadKey('status')
+      kernelChanging.current = false
+      await refresh([...new Set<Key>([...view.current, 'fields', 'provider'])])
+    }
+  }, [invalidateProbes, loadKey, refresh])
 
   const runBusy = useCallback(
     async <T,>(job: () => Promise<T>): Promise<T> => {
@@ -570,6 +640,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const probeNodes = useCallback(async (force = false): Promise<void> => {
+    if (kernelChanging.current) return
     if (probeInFlight.current && !force) return probeInFlight.current
     if (nodeProbeInFlight.current && !force) return nodeProbeInFlight.current
     if (force) lastGood.current.clear()
@@ -628,6 +699,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [stampProbed])
 
   const probeNode = useCallback(async (name: string): Promise<void> => {
+    if (kernelChanging.current) return
     if (probeInFlight.current) return
     if (nodeProbeInFlight.current) return nodeProbeInFlight.current
     const sequence = ++probeSequence.current
@@ -782,6 +854,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const value = useMemo<Store>(
     () => ({
       status,
+      pilot,
       fields,
       provider,
       nodes,
@@ -817,11 +890,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       events,
       probeNodes,
       probeNode,
+      duringKernelChange,
       runBusy,
       setIntervalSec,
     }),
     [
       status,
+      pilot,
       fields,
       provider,
       nodes,
@@ -855,6 +930,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       events,
       probeNodes,
       probeNode,
+      duringKernelChange,
       runBusy,
       setIntervalSec,
     ],
@@ -865,7 +941,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [connections, names, namesEnabled, domainsByAddress],
   )
 
-  const meta = useMemo<StoreMeta>(() => ({ refresh, gatewayMode, gatewayTools }), [refresh, gatewayMode, gatewayTools])
+  const meta = useMemo<StoreMeta>(() => ({ refresh, gatewayMode, gatewayTools, pilot }), [refresh, gatewayMode, gatewayTools, pilot])
 
   return (
     <MetaCtx.Provider value={meta}>

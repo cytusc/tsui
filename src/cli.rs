@@ -72,6 +72,8 @@ pub fn run() -> Result<(), String> {
     #[cfg(windows)]
     let mut elevated_run = false;
     #[cfg(windows)]
+    let mut local_pilot = false;
+    #[cfg(windows)]
     let mut tui = false;
     let mut panel = None;
     #[cfg(windows)]
@@ -83,6 +85,8 @@ pub fn run() -> Result<(), String> {
             "-control" | "--control" => addr = Some(args.next().ok_or("缺少控制地址")?),
             #[cfg(windows)]
             "--elevated-run" => elevated_run = true,
+            #[cfg(windows)]
+            "--local-pilot" => local_pilot = true,
             #[cfg(windows)]
             "--yamabiko" => {
                 yamabiko = Some(std::path::PathBuf::from(
@@ -158,7 +162,7 @@ pub fn run() -> Result<(), String> {
             "-h" | "--help" => {
                 #[cfg(windows)]
                 println!(
-                    "tsubasa-tui [--control 127.0.0.1:9301] [--yamabiko 路径] [--config 路径] [status | tui | web 目录 [端口] | tray [web目录] [端口]]\nWindows 无参数运行会直接进入系统托盘并启动同目录的 yamabiko 内核；左键单击托盘图标在浏览器打开 Web 控制面板。tui 进入终端界面。"
+                    "tsubasa-tui [--control 127.0.0.1:9301] [--yamabiko 路径] [--config 路径] [status | tui | web 目录 [端口] | tray [web目录] [端口]]\nWindows 无参数运行进入系统托盘并启动已选内核；--local-pilot 允许在普通权限下启动托盘。左键单击托盘图标在浏览器打开 Web 控制面板。tui 进入终端界面。"
                 );
                 #[cfg(not(windows))]
                 println!(
@@ -205,6 +209,8 @@ pub fn run() -> Result<(), String> {
     #[cfg(windows)]
     if let Some((_, port, true)) = &panel
         && !elevated_run
+        && !local_pilot
+        && !crate::tray::pilot_preferred()
         && !crate::tray::is_elevated()
     {
         if crate::web::panel_already_running(*port) {

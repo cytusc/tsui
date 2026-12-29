@@ -1,0 +1,376 @@
+use crate::lab::{self, Projection, Selection};
+use serde_json::Value;
+use std::{
+    fs::{self, OpenOptions},
+    io::{Read, Write},
+    net::{Ipv4Addr, SocketAddr, TcpListener},
+    os::windows::{
+        fs::OpenOptionsExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        process::CommandExt,
+    },
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    ptr::null,
+    sync::atomic::{AtomicU64, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::ERROR_INSUFFICIENT_BUFFER,
+    NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID,
+        TCP_TABLE_OWNER_PID_LISTENER,
+    },
+    Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE,
+    System::{
+        JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        },
+        Threading::CREATE_NO_WINDOW,
+    },
+};
+
+pub(super) fn selection_path(config: &Path) -> PathBuf {
+    config.with_extension("tsui-kernel.json")
+}
+
+pub(super) fn load(path: Option<&Path>) -> Selection {
+    path.and_then(|path| fs::read(selection_path(path)).ok())
+        .and_then(|data| serde_json::from_slice(&data).ok())
+        .unwrap_or_default()
+}
+
+pub(super) fn save(path: &Path, selected: &Selection) -> Result<(), String> {
+    let target = selection_path(path);
+    let temp = target.with_extension(format!("json.{}.tmp", std::process::id()));
+    let data = serde_json::to_vec_pretty(selected).map_err(|_| "无法序列化内核选择")?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(|_| "无法暂存内核选择")?;
+    let result = file.write_all(&data).and_then(|_| file.sync_all());
+    drop(file);
+    if result.and_then(|()| fs::rename(&temp, &target)).is_err() {
+        let _ = fs::remove_file(&temp);
+        return Err("无法保存内核选择".into());
+    }
+    Ok(())
+}
+
+fn command(exe: &Path) -> Command {
+    let mut command = Command::new(exe);
+    command
+        .current_dir(exe.parent().unwrap_or(Path::new(".")))
+        .env_remove("TSULAB_SUBSCRIPTION")
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
+fn wait(child: &mut Child, timeout: Duration) -> Result<std::process::ExitStatus, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(exit) = child.try_wait().map_err(|_| "无法读取 TsuLab 退出状态")? {
+            return Ok(exit);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("TsuLab 命令超时".into());
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+pub(super) fn version(exe: &Path) -> Result<String, String> {
+    if !exe.is_file() {
+        return Err("请将 tsu-lab.exe 放在 TSUI 程序同目录".into());
+    }
+    let mut child = command(exe)
+        .arg("--version")
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|_| "无法执行 tsu-lab.exe --version")?;
+    if !wait(&mut child, Duration::from_secs(2))?.success() {
+        return Err("TsuLab 版本查询失败".into());
+    }
+    let mut text = String::new();
+    child
+        .stdout
+        .take()
+        .ok_or("无法读取 TsuLab 版本")?
+        .take(128)
+        .read_to_string(&mut text)
+        .map_err(|_| "无法读取 TsuLab 版本")?;
+    let tag = text
+        .trim()
+        .strip_prefix("tsu-lab ")
+        .and_then(|s| s.strip_suffix(" (Rust)"))
+        .filter(|tag| !tag.is_empty() && tag.bytes().all(|c| c.is_ascii_digit() || c == b'.'))
+        .ok_or("无法识别 TsuLab 版本")?;
+    Ok(tag.into())
+}
+
+// Check the actual listener owner. A successful HTTP probe cannot establish ownership.
+pub(super) fn owns_listener(child: &Child, address: SocketAddr) -> bool {
+    let family = if address.is_ipv4() { 2 } else { 23 };
+    let mut size = 0;
+    let table = |data, size| unsafe {
+        GetExtendedTcpTable(data, size, 0, family, TCP_TABLE_OWNER_PID_LISTENER, 0)
+    };
+    if table(std::ptr::null_mut(), &mut size) != ERROR_INSUFFICIENT_BUFFER {
+        return false;
+    }
+    let mut data = vec![0u32; (size as usize).div_ceil(4)];
+    if table(data.as_mut_ptr().cast(), &mut size) != 0 {
+        return false;
+    }
+    let Some((&count, rows)) = data.split_first() else {
+        return false;
+    };
+    let matches = |pid, port| pid == child.id() && u16::from_be(port as u16) == address.port();
+    match address.ip() {
+        std::net::IpAddr::V4(ip) => rows
+            .as_chunks::<{ size_of::<MIB_TCPROW_OWNER_PID>() / 4 }>()
+            .0
+            .iter()
+            .take(count as usize)
+            .any(|row| {
+                let entry = unsafe { row.as_ptr().cast::<MIB_TCPROW_OWNER_PID>().read() };
+                matches(entry.dwOwningPid, entry.dwLocalPort)
+                    && entry.dwLocalAddr.to_ne_bytes() == ip.octets()
+            }),
+        std::net::IpAddr::V6(ip) => rows
+            .as_chunks::<{ size_of::<MIB_TCP6ROW_OWNER_PID>() / 4 }>()
+            .0
+            .iter()
+            .take(count as usize)
+            .any(|row| {
+                let entry = unsafe { row.as_ptr().cast::<MIB_TCP6ROW_OWNER_PID>().read() };
+                matches(entry.dwOwningPid, entry.dwLocalPort) && entry.ucLocalAddr == ip.octets()
+            }),
+    }
+}
+
+fn job() -> Result<OwnedHandle, String> {
+    let handle = unsafe { CreateJobObjectW(null(), null()) };
+    if handle.is_null() {
+        return Err("无法创建 TsuLab 进程组".into());
+    }
+    let job = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            size_of_val(&limits) as u32,
+        )
+    } == 0
+    {
+        return Err("无法配置 TsuLab 进程组".into());
+    }
+    Ok(job)
+}
+
+#[derive(Clone)]
+pub(super) struct Plan {
+    pub(super) version: String,
+    pub(super) nodes: Vec<Value>,
+    pub(super) active: String,
+    config: toml_edit::DocumentMut,
+    address: SocketAddr,
+    proxy_address: SocketAddr,
+}
+
+fn with_config<T>(
+    config: &toml_edit::DocumentMut,
+    f: impl FnOnce(&Path) -> Result<T, String>,
+) -> Result<T, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "tsui-tsu-lab-{}-{}.toml",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let path = std::path::absolute(path).map_err(|_| "无法解析 TsuLab 临时配置路径")?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .open(&path)
+        .map_err(|_| "无法创建 TsuLab 临时配置")?;
+    file.write_all(config.to_string().as_bytes())
+        .map_err(|_| "无法写入 TsuLab 临时配置")?;
+    f(&path)
+}
+
+impl Plan {
+    pub(super) fn prepare(exe: &Path, raw: &str, active: &str) -> Result<Self, String> {
+        let version = version(exe)?;
+        let reservation =
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| "无法分配 TsuLab 控制端口")?;
+        let address = reservation
+            .local_addr()
+            .map_err(|_| "无法读取 TsuLab 控制端口")?;
+        let Projection {
+            config,
+            nodes,
+            proxy_address,
+        } = lab::project(raw, address, active)?;
+        with_config(&config, |path| {
+            let mut child = command(exe)
+                .arg("--config")
+                .arg(path)
+                .arg("--check")
+                .spawn()
+                .map_err(|_| "无法执行 TsuLab 配置预检")?;
+            if !wait(&mut child, Duration::from_secs(3))?.success() {
+                return Err("TsuLab 配置预检失败，请检查节点及代理地址".into());
+            }
+            Ok(())
+        })?;
+        Ok(Self {
+            version,
+            nodes,
+            active: config["active"].as_str().unwrap_or_default().into(),
+            config,
+            address,
+            proxy_address,
+        })
+    }
+
+    pub(super) fn set_active(&mut self, name: &str) {
+        self.active = name.into();
+        self.config["active"] = toml_edit::value(name);
+    }
+
+    pub(super) fn launch(self, exe: &Path) -> Result<Process, String> {
+        // The previous kernel may use this port until it has stopped.
+        drop(
+            TcpListener::bind(self.proxy_address)
+                .map_err(|err| format!("TsuLab 代理端口不可用或已被占用：{err}"))?,
+        );
+        let job = job()?;
+        let base = format!("http://{}", self.address);
+        with_config(&self.config, |path| {
+            let mut child = command(exe)
+                .arg("--config")
+                .arg(path)
+                .spawn()
+                .map_err(|_| "无法启动 TsuLab")?;
+            if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("无法将 TsuLab 纳入宿主退出回收".into());
+            }
+            let deadline = Instant::now() + Duration::from_secs(4);
+            let agent = agent();
+            let expected = format!("tsu-lab-{}", self.version);
+            loop {
+                if let Some(exit) = child.try_wait().map_err(|_| "无法读取 TsuLab 状态")? {
+                    return Err(format!(
+                        "TsuLab 启动后退出（退出状态 {exit}），请检查代理或控制端口占用"
+                    ));
+                }
+                if owns_listener(&child, self.address)
+                    && owns_listener(&child, self.proxy_address)
+                    && read(&agent, &base, "status").is_ok_and(|s| {
+                        s["version"] == expected
+                            && s["active"] == self.active
+                            && s["exits"].is_array()
+                    })
+                {
+                    return Ok(child);
+                }
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("TsuLab 自有控制接口未就绪".into());
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        })
+        .map(|child| Process {
+            plan: self,
+            child,
+            base,
+            _job: job,
+        })
+    }
+}
+
+pub(super) fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .try_proxy_from_env(false)
+        .redirects(0)
+        .timeout(Duration::from_millis(800))
+        .build()
+}
+
+pub(super) fn read(agent: &ureq::Agent, base: &str, route: &str) -> Result<Value, String> {
+    let response = agent
+        .get(&format!("{base}/{route}"))
+        .call()
+        .map_err(|_| "TsuLab 控制接口不可用")?;
+    serde_json::from_reader(response.into_reader().take(1 << 20))
+        .map_err(|_| "TsuLab 控制响应无效".into())
+}
+
+pub(super) struct Process {
+    pub(super) plan: Plan,
+    pub(super) child: Child,
+    pub(super) base: String,
+    _job: OwnedHandle,
+}
+
+impl Process {
+    pub(super) fn online(&self) -> bool {
+        !super::child_exited(&self.child, 0) && owns_listener(&self.child, self.plan.address)
+    }
+
+    pub(super) fn stop(&mut self) -> Result<(), String> {
+        if self.online()
+            && agent()
+                .post(&format!("{}/quit", self.base))
+                .send_bytes(&[])
+                .is_ok()
+            && super::child_exited(&self.child, 1500)
+        {
+            return Ok(());
+        }
+        if !super::child_exited(&self.child, 0) {
+            let _ = self.child.kill();
+        }
+        if !super::child_exited(&self.child, 1500) {
+            return Err("无法停止 TSUI 创建的 TsuLab 进程".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn switch(&self, name: &str) -> Result<(), String> {
+        if !self.online() {
+            return Err("TsuLab 未运行".into());
+        }
+        let query: String = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("exit", name)
+            .finish();
+        let agent = agent();
+        agent
+            .post(&format!("{}/switch?{query}", self.base))
+            .send_bytes(&[])
+            .map_err(|_| "TsuLab 未接受所选节点")?;
+        if read(&agent, &self.base, "status")?["active"] != name {
+            return Err("无法确认 TsuLab 节点选择".into());
+        }
+        Ok(())
+    }
+}

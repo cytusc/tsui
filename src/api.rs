@@ -59,6 +59,42 @@ pub fn agent() -> ureq::Agent {
         .build()
 }
 
+pub(crate) fn control(
+    agent: &ureq::Agent,
+    base: &str,
+    method: &str,
+    path: &str,
+    query: &[(&str, &str)],
+    body: &[u8],
+    timeout: Option<u64>,
+) -> Result<ureq::Response, Box<ureq::Error>> {
+    let mut route = path.to_owned();
+    if !query.is_empty() {
+        route.push('?');
+        route.push_str(
+            &url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(query)
+                .finish(),
+        );
+    }
+    #[cfg(windows)]
+    if let Some(response) =
+        crate::tray::local_control::request(agent, base, method, &route, body, timeout)
+    {
+        return response;
+    }
+    let mut request = agent.request(method, &format!("{base}{route}"));
+    if let Some(seconds) = timeout {
+        request = request.timeout(Duration::from_secs(seconds));
+    }
+    if method == "GET" {
+        request.call()
+    } else {
+        request.send_bytes(body)
+    }
+    .map_err(Box::new)
+}
+
 pub fn request(agent: &ureq::Agent, base: &str, job: Job) -> Reply {
     let (kind, response) = match job {
         Job::Strategy(lane, mode) => {
@@ -68,48 +104,68 @@ pub fn request(agent: &ureq::Agent, base: &str, job: Job) -> Reply {
         Job::Save(edit) => return (Kind::Saved, crate::config::save(agent, base, edit)),
         Job::Get(r) => (
             Kind::Fetch(r),
-            agent
-                .get(&format!("{base}{}", r.path()))
-                .timeout(Duration::from_secs(if r == Readout::Nodes {
-                    10
-                } else {
-                    4
-                }))
-                .call(),
+            control(
+                agent,
+                base,
+                "GET",
+                r.path(),
+                &[],
+                &[],
+                Some(if r == Readout::Nodes { 10 } else { 4 }),
+            ),
         ),
         Job::Logs(since) => (
             Kind::Fetch(Readout::Logs),
-            agent
-                .get(&format!("{base}/logs"))
-                .query("after", &since.to_string())
-                .timeout(Duration::from_secs(4))
-                .call(),
+            control(
+                agent,
+                base,
+                "GET",
+                "/logs",
+                &[("after", &since.to_string())],
+                &[],
+                Some(4),
+            ),
         ),
         Job::SwitchLane(lane, name) => (
             Kind::Switched,
-            agent
-                .post(&format!("{base}/switch"))
-                .query("exit", &name)
-                .query("lane", &lane)
-                .send_bytes(&[]),
+            control(
+                agent,
+                base,
+                "POST",
+                "/switch",
+                &[("exit", &name), ("lane", &lane)],
+                &[],
+                None,
+            ),
         ),
         Job::Switch(name) => (
             Kind::Switched,
-            agent
-                .post(&format!("{base}/switch"))
-                .query("exit", &name)
-                .send_bytes(&[]),
+            control(
+                agent,
+                base,
+                "POST",
+                "/switch",
+                &[("exit", &name)],
+                &[],
+                None,
+            ),
         ),
         Job::Subscribe(url) => (
             Kind::Subscribed,
-            agent
-                .post(&format!("{base}/subscription"))
-                .send_bytes(url.as_bytes()),
+            control(
+                agent,
+                base,
+                "POST",
+                "/subscription",
+                &[],
+                url.as_bytes(),
+                None,
+            ),
         ),
     };
     // Do not include a request URL, response body or credentials in errors.
     let result = response
-        .map_err(|e| match e {
+        .map_err(|e| match *e {
             ureq::Error::Status(502, res) if kind == Kind::Subscribed => {
                 let mut body = String::new();
                 let _ = res.into_reader().take(1024).read_to_string(&mut body);

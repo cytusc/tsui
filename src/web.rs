@@ -203,6 +203,15 @@ fn respond(
             let (code, value) = if route.starts_with("kernel/") {
                 let source = body["channel"].as_str().unwrap_or_default();
                 let result = match route {
+                    #[cfg(windows)]
+                    "kernel/select" if local.is_some() => {
+                        crate::tray::select_kernel(source).map(|()| json!({"ok":true}))
+                    }
+                    #[cfg(windows)]
+                    "kernel/stop" if local.is_some() => lock_kernel_switch().and_then(|_guard| {
+                        crate::tray::pilot_post("stop", &body)
+                            .unwrap_or_else(|| Err("TsuLab 未被选中".into()))
+                    }),
                     "kernel/check" => {
                         crate::kernel::check(source).map(|version| json!({"version":version}))
                     }
@@ -634,7 +643,51 @@ fn get(
 ) -> ResultJson {
     #[cfg(any(windows, target_os = "linux"))]
     if route == "kernel" {
-        return crate::kernel::snapshot(base, local.is_some());
+        let snapshot = crate::kernel::snapshot(base, local.is_some());
+        #[cfg(windows)]
+        if local.is_some()
+            && let Some(pilot) = crate::tray::pilot_snapshot()
+        {
+            let mut result = snapshot.unwrap_or_else(|_| {
+                json!({
+                    "version":"","channel":null,"managed":true,"installed":{},
+                    "arch":std::env::consts::ARCH,"os":"windows","busy":crate::kernel::busy(),
+                })
+            });
+            if pilot["selected"] == true {
+                result["running"] = if pilot["running"] == true {
+                    json!("tsu-lab")
+                } else {
+                    Value::Null
+                };
+                result["selected"] = json!("tsu-lab");
+            } else {
+                result["running"] = result["channel"].clone();
+                result["selected"] = result["channel"].clone();
+            }
+            result["pilot"] = pilot;
+            return Ok(result);
+        }
+        return snapshot;
+    }
+    #[cfg(windows)]
+    if local.is_some()
+        && matches!(
+            route,
+            "status"
+                | "connections"
+                | "fields"
+                | "nodes"
+                | "provider"
+                | "preview"
+                | "dns"
+                | "logs"
+                | "names"
+        )
+        && let Some(result) =
+            crate::tray::pilot_get(route, query(url, "details").as_deref() == Some("1"))
+    {
+        return result;
     }
     if route == "update" {
         return Ok(crate::update::snapshot());
@@ -807,6 +860,15 @@ fn check_restart_idle() -> Result<(), String> {
         return Err("项目更新进行中，请稍候完成或取消更新后再操作".into());
     }
     switch_idle()
+}
+
+#[cfg(windows)]
+pub(crate) fn lock_kernel_switch() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    let guard = WEB_WRITES
+        .try_lock()
+        .map_err(|_| "面板正在保存配置，请稍后重试")?;
+    check_restart_idle()?;
+    Ok(guard)
 }
 
 /// 供项目更新在下载前和切换前检查内核重启冲突；不把更新自身算作冲突。
@@ -989,6 +1051,13 @@ fn post(
     base: &str,
     local: Option<&Path>,
 ) -> ResultJson {
+    #[cfg(windows)]
+    if local.is_some() && crate::tray::pilot_selected() {
+        let _guard = lock_kernel_switch()?;
+        if let Some(result) = crate::tray::pilot_post(route, body) {
+            return result;
+        }
+    }
     match route {
         "switch" => {
             let exit = text(body, "exit")?.to_owned();

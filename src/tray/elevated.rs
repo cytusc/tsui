@@ -179,17 +179,19 @@ pub fn run_elevated_kernel(args: Vec<OsString>) -> Result<(), String> {
     loop {
         let result = match wait_any(&control)? {
             0 | 1 => return Ok(()),
-            2 => stop_child(&mut kernel, base),
-            _ => {
-                if kernel.as_ref().is_some_and(|child| !child_exited(child, 0)) {
-                    Ok(true)
-                } else {
-                    start_detached(core, config).map(|child| {
-                        kernel = Some(child);
-                        true
-                    })
+            2 => stop_child(&mut kernel, base, Some(config)),
+            _ => (|| {
+                if kernel.as_ref().is_none_or(|child| child_exited(child, 0)) {
+                    kernel = Some(start_detached(core, config)?);
                 }
-            }
+                super::wait_online(
+                    base,
+                    config,
+                    kernel.as_ref().expect("new Yamabiko child"),
+                    std::time::Duration::from_secs(15),
+                )?;
+                Ok(true)
+            })(),
         };
         let response = match result {
             Ok(true) => RUNNING,

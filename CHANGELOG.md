@@ -1,5 +1,14 @@
 # 变更记录
 
+## [0.2.13]
+
+- Windows 托盘新增实验性 TsuLab 本地侧载，可在三个内核之间切换。
+- 修复 Windows 本地管理套接字返回正确 PID 但字节计数为零时的启动误判。
+
+## 0.2.12
+
+- Windows 托盘支持新版 Yamabiko 本地管理套接字，并保留旧版 TCP 管理。
+
 ## [0.2.11](https://github.com/cytusc/tsui/releases/tag/v0.2.11)
 
 - Linux 新增 [Bash 一键安装](https://github.com/cytusc/tsui/blob/v0.2.11/README.md#linux-一键安装)，支持 ARM64 网关及 AMD64、ARM64 独立客户端和服务端。直接下载、校验正式包，无需 Python。

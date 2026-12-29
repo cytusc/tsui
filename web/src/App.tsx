@@ -61,8 +61,15 @@ function Shell() {
   const [view, setView] = useState<ViewId>('overview')
   const [draft, setDraft] = useState<SettingsDraft>({})
   const [locate, setLocate] = useState<LocateTarget | null>(null)
-  const { refresh, gatewayMode, gatewayTools } = useStoreMeta()
-  const keys = useMemo(() => viewKeys(view, gatewayTools, gatewayMode), [view, gatewayTools, gatewayMode])
+  const { refresh, gatewayMode, gatewayTools, pilot } = useStoreMeta()
+  const unavailable = pilot && (view === 'flow' || view === 'rules' || view === 'logs')
+  const keys = useMemo(() => {
+    if (!pilot) return viewKeys(view, gatewayTools, gatewayMode)
+    if (view === 'overview') return KEYS.overview
+    if (view === 'connections') return ['status', 'connections'] as Key[]
+    if (view === 'provider' || view === 'settings') return KEYS[view]
+    return ['status'] as Key[]
+  }, [view, gatewayTools, gatewayMode, pilot])
   const fill = FILL_VIEWS.has(view)
 
   useEffect(() => {
@@ -112,7 +119,11 @@ function Shell() {
           <div className="mx-auto w-full max-w-[1160px] shrink-0">
             <OfflineBanner onRetry={onRefresh} onSetup={() => setView('provider')} />
           </div>
-          <Suspense fallback={<ViewFallback />}>
+          {unavailable ? (
+            <p className="mx-auto mt-3 max-w-[1160px] rounded-xl border border-line bg-card px-3.5 py-2.5 text-xs text-muted-foreground">
+              此功能在 TsuLab 试点中不可用。
+            </p>
+          ) : <Suspense fallback={<ViewFallback />}>
             {view === 'overview' && <Overview onLocateRule={onLocateRule} />}
             {view === 'flow' && <Flow onLocateRule={onLocateRule} />}
             {view === 'connections' && <Connections onLocateRule={onLocateRule} />}
@@ -120,7 +131,7 @@ function Shell() {
             {view === 'rules' && <Rules locate={locate} onLocated={onLocated} />}
             {view === 'provider' && <ProviderView />}
             {view === 'settings' && <Settings gatewayMode={gatewayMode} draft={draft} setDraft={setDraft} />}
-          </Suspense>
+          </Suspense>}
         </div>
       </main>
 

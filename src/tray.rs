@@ -3,6 +3,9 @@
 //! 仅在 Windows 编译；Linux 版不包含此模块。
 
 mod elevated;
+mod lab_process;
+pub(crate) mod local_control;
+mod pilot;
 
 use self::elevated::{ElevatedKernel, kernel_job, launch_elevated};
 pub use self::elevated::{is_elevated, run_elevated_kernel};
@@ -73,6 +76,10 @@ const ID_QUIT: u32 = 4;
 const ID_RESTART: u32 = 5;
 const ID_UPDATE: u32 = 6;
 const ID_CONFIG: u32 = 7;
+const ID_KERNEL_OFFICIAL: u32 = 8;
+const ID_KERNEL_CUSTOM: u32 = 9;
+const ID_KERNEL_LAB: u32 = 10;
+const ID_KERNEL_STOP: u32 = 11;
 pub const CANCEL_MESSAGE: &str = "已取消管理员授权，未开始重新加载";
 
 struct Shared {
@@ -87,6 +94,7 @@ struct Shared {
     busy: AtomicBool,
     kernel: Mutex<Option<Child>>,
     elevated: Mutex<Option<ElevatedKernel>>,
+    pilot: Mutex<pilot::Pilot>,
     _job: Option<OwnedHandle>,
     hwnd: AtomicIsize,
     icon_on: AtomicIsize,
@@ -125,6 +133,7 @@ pub fn start(base: &str, panel_url: &str, web_root: &Path, port: u16) {
     } else {
         None
     };
+    let pilot = Mutex::new(pilot::Pilot::new(config.as_deref()));
     let shared = Shared {
         base: base.to_owned(),
         panel_url: panel_url.to_owned(),
@@ -137,6 +146,7 @@ pub fn start(base: &str, panel_url: &str, web_root: &Path, port: u16) {
         busy: AtomicBool::new(false),
         kernel: Mutex::new(None),
         elevated: Mutex::new(None),
+        pilot,
         _job: job,
         hwnd: AtomicIsize::new(0),
         icon_on: AtomicIsize::new(0),
@@ -257,7 +267,11 @@ pub fn prepare_update_exit() -> Result<bool, String> {
     if shared.busy.swap(true, Ordering::SeqCst) {
         return Err("内核正在操作中，请稍候再试".into());
     }
-    let online = kernel_fields(&shared.base).is_some();
+    let online = if pilot::selected(shared) {
+        shared.pilot.lock().expect("pilot state").is_online()
+    } else {
+        kernel_fields(&shared.base).is_some()
+    };
     if let Err(err) = stop_owned_kernel(shared) {
         shared.busy.store(false, Ordering::SeqCst);
         return Err(err);
@@ -506,6 +520,19 @@ fn show_menu(shared: &'static Shared, hwnd: HWND) {
     unsafe {
         let tun = shared.tun.load(Ordering::SeqCst);
         let startup = autostart_enabled();
+        let lab_selected = pilot::selected(shared);
+        let busy = shared.busy.load(Ordering::SeqCst) || crate::kernel::busy();
+        let legacy = if lab_selected {
+            pilot::legacy_version(shared)
+        } else {
+            kernel_status_version(&shared.base)
+        };
+        let legacy_channel = legacy
+            .as_deref()
+            .and_then(|version| crate::kernel::channel(version).ok());
+        let lab_installed = pilot::exe(shared).is_file();
+        let lab_running = lab_selected && shared.pilot.lock().expect("pilot state").is_online();
+        let disabled = windows_sys::Win32::UI::WindowsAndMessaging::MF_GRAYED;
         let menu: HMENU = CreatePopupMenu();
         if menu.is_null() {
             return;
@@ -522,12 +549,57 @@ fn show_menu(shared: &'static Shared, hwnd: HWND) {
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         AppendMenuW(
             menu,
-            MF_STRING | if tun { MF_CHECKED } else { 0 },
+            MF_STRING | if tun { MF_CHECKED } else { 0 } | if lab_selected { disabled } else { 0 },
             ID_TUN as usize,
             tun_label.as_ptr(),
         );
         AppendMenuW(menu, MF_STRING, ID_RESTART as usize, restart_label.as_ptr());
-        AppendMenuW(menu, MF_STRING, ID_UPDATE as usize, update_label.as_ptr());
+        AppendMenuW(
+            menu,
+            MF_STRING | if lab_selected { disabled } else { 0 },
+            ID_UPDATE as usize,
+            update_label.as_ptr(),
+        );
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        for (id, label, checked, enabled) in [
+            (
+                ID_KERNEL_OFFICIAL,
+                "Yamabiko 官方稳定版",
+                !lab_selected && legacy_channel == Some("official"),
+                true,
+            ),
+            (
+                ID_KERNEL_CUSTOM,
+                "Yamabiko 自编译性能版",
+                !lab_selected && legacy_channel == Some("custom"),
+                true,
+            ),
+            (
+                ID_KERNEL_LAB,
+                if !lab_installed {
+                    "TsuLab（未侧载）"
+                } else if lab_running {
+                    "TsuLab（Rust · 实验性 · 运行中）"
+                } else {
+                    crate::lab::LABEL
+                },
+                lab_selected,
+                lab_installed,
+            ),
+        ] {
+            let flags = MF_STRING
+                | if checked { MF_CHECKED } else { 0 }
+                | if busy || !enabled { disabled } else { 0 };
+            AppendMenuW(menu, flags, id as usize, wide(label).as_ptr());
+        }
+        if lab_selected {
+            AppendMenuW(
+                menu,
+                MF_STRING | if busy || !lab_running { disabled } else { 0 },
+                ID_KERNEL_STOP as usize,
+                wide("停止 TsuLab").as_ptr(),
+            );
+        }
         AppendMenuW(
             menu,
             MF_STRING | if startup { MF_CHECKED } else { 0 },
@@ -557,10 +629,34 @@ fn show_menu(shared: &'static Shared, hwnd: HWND) {
             ID_TUN => toggle_tun(shared),
             ID_RESTART => restart_kernel(shared),
             ID_UPDATE => update_kernel(shared),
+            ID_KERNEL_OFFICIAL => select_from_tray("official"),
+            ID_KERNEL_CUSTOM => select_from_tray("custom"),
+            ID_KERNEL_LAB => select_from_tray(crate::lab::ID),
+            ID_KERNEL_STOP => {
+                spawn_kernel_action(shared, "tsui-stop-lab", false, move || {
+                    shared.pilot.lock().expect("pilot state").stop().map(|_| ())
+                });
+            }
             ID_STARTUP => toggle_startup(shared),
             ID_QUIT => quit(shared, hwnd),
             _ => {}
         }
+    }
+}
+
+fn select_from_tray(channel: &'static str) {
+    if !confirm_box("切换内核可能短暂中断现有连接。继续？") {
+        return;
+    }
+    if let Err(error) = thread::Builder::new()
+        .name("tsui-select-kernel".into())
+        .spawn(move || {
+            if let Err(error) = select_kernel(channel) {
+                message_box(&error, MB_ICONWARNING);
+            }
+        })
+    {
+        message_box(&format!("无法创建内核切换线程：{error}"), MB_ICONWARNING);
     }
 }
 
@@ -679,10 +775,16 @@ fn probe_agent() -> &'static ureq::Agent {
 }
 
 fn kernel_fields(base: &str) -> Option<Value> {
-    let response = probe_agent()
-        .get(&format!("{base}/config/fields"))
-        .call()
-        .ok()?;
+    let response = api::control(
+        probe_agent(),
+        base,
+        "GET",
+        "/config/fields",
+        &[],
+        &[],
+        Some(1),
+    )
+    .ok()?;
     if response.status() != 200 {
         return None;
     }
@@ -741,6 +843,13 @@ fn spawn_kernel_action(
 fn auto_start(shared: &'static Shared) {
     spawn_kernel_action(shared, "tsui-autostart", true, move || {
         let resume = crate::update::take_kernel_resume();
+        if pilot::selected(shared) {
+            return if resume == Some(false) {
+                Ok(())
+            } else {
+                pilot::auto_start(shared)
+            };
+        }
         // 升级前离线或已有内核时，无需读取本地配置。
         if resume == Some(false) || kernel_fields(&shared.base).is_some() {
             return Ok(());
@@ -769,6 +878,9 @@ pub fn restart_for_web() -> Result<(), String> {
 
 fn toggle_tun(shared: &'static Shared) {
     spawn_kernel_action(shared, "tsui-tun", false, move || {
+        if pilot::selected(shared) {
+            return Err("TsuLab 试点仅支持代理模式".into());
+        }
         if probe_tun(&shared.base) {
             stop_managed_kernel(shared).map(|_| ())
         } else {
@@ -788,8 +900,15 @@ fn stop_managed_kernel(shared: &Shared) -> Result<bool, String> {
 }
 
 fn stop_owned_kernel(shared: &Shared) -> Result<bool, String> {
+    if shared.pilot.lock().expect("pilot state").stop()? {
+        return Ok(true);
+    }
+    stop_legacy_owned(shared)
+}
+
+fn stop_legacy_owned(shared: &Shared) -> Result<bool, String> {
     let mut kernel = shared.kernel.lock().expect("kernel process");
-    if stop_child(&mut kernel, &shared.base)? {
+    if stop_child(&mut kernel, &shared.base, shared.config.as_deref())? {
         return Ok(true);
     }
     let mut elevated = shared.elevated.lock().expect("elevated kernel");
@@ -806,7 +925,11 @@ fn child_exited(child: &Child, timeout: u32) -> bool {
     unsafe { WaitForSingleObject(child.as_raw_handle(), timeout) == WAIT_OBJECT_0 }
 }
 
-fn stop_child(kernel: &mut Option<Child>, base: &str) -> Result<bool, String> {
+fn stop_child(
+    kernel: &mut Option<Child>,
+    base: &str,
+    config: Option<&Path>,
+) -> Result<bool, String> {
     let Some(process) = kernel.as_ref() else {
         return Ok(false);
     };
@@ -817,7 +940,19 @@ fn stop_child(kernel: &mut Option<Child>, base: &str) -> Result<bool, String> {
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(1))
         .build();
-    if agent.post(&format!("{base}/quit")).send_bytes(&[]).is_ok() && child_exited(process, 4000) {
+    if config.is_some_and(|config| {
+        local_control::request_child(
+            &agent,
+            base,
+            (config, process),
+            "POST",
+            "/quit",
+            &[],
+            Some(1),
+        )
+        .is_ok_and(|response| (200..300).contains(&response.status()))
+    }) && child_exited(process, 4000)
+    {
         *kernel = None;
         return Ok(true);
     }
@@ -849,6 +984,11 @@ fn read_kernel_config(path: &Path) -> Result<String, String> {
 }
 
 fn restart_managed(shared: &Shared) -> Result<(), String> {
+    if pilot::selected(shared) {
+        pilot::restart(shared)?;
+        KERNEL_RESTARTS.fetch_add(1, Ordering::SeqCst);
+        return Ok(());
+    }
     let config = shared.config.as_ref().ok_or("找不到 yamabiko.toml")?;
     let raw = read_kernel_config(config)?;
     if !config::has_endpoints(&raw)? {
@@ -888,6 +1028,9 @@ fn update_kernel(shared: &'static Shared) {
 }
 
 fn run_update(shared: &Shared) -> Result<Option<String>, String> {
+    if pilot::selected(shared) {
+        return Err("TsuLab 仅支持本地侧载，请在停止后手动更新 EXE".into());
+    }
     let current = kernel_status_version(&shared.base).ok_or("请先启动内核")?;
     let source = crate::kernel::channel(&current)?;
     let tag = crate::kernel::check(source)?;
@@ -916,6 +1059,11 @@ pub(crate) fn switch_core(tag: &str) -> Result<(), String> {
     if shared.busy.swap(true, Ordering::SeqCst) {
         return Err("内核忙".into());
     }
+    if pilot::selected(shared) {
+        let result = pilot::switch_cached(shared, &core, tag);
+        finish_kernel_action(shared, Ok(()), false);
+        return result;
+    }
     let result = crate::kernel::windows_switch(
         &core,
         &shared.base,
@@ -931,6 +1079,81 @@ pub(crate) fn switch_core(tag: &str) -> Result<(), String> {
     );
     finish_kernel_action(shared, Ok(()), false);
     result
+}
+
+pub(crate) fn pilot_legacy_version() -> Option<String> {
+    SHARED.get().and_then(pilot::legacy_version)
+}
+
+pub(crate) fn pilot_snapshot() -> Option<Value> {
+    SHARED.get().map(pilot::snapshot)
+}
+
+pub(crate) fn pilot_preferred() -> bool {
+    lab_process::load(config_path().as_deref()).lab()
+}
+
+pub(crate) fn pilot_selected() -> bool {
+    SHARED.get().is_some_and(pilot::selected)
+}
+
+pub(crate) fn pilot_get(route: &str, details: bool) -> Option<Result<Value, String>> {
+    SHARED
+        .get()
+        .and_then(|shared| pilot::get(shared, route, details))
+}
+
+pub(crate) fn pilot_post(route: &str, body: &Value) -> Option<Result<Value, String>> {
+    let shared = SHARED.get()?;
+    if !pilot::selected(shared) {
+        return None;
+    }
+    Some(pilot::operation(shared, || {
+        if !pilot::selected(shared) {
+            return Err("内核选择已变化，请刷新并重试".into());
+        }
+        if route == "stop" {
+            shared.pilot.lock().expect("pilot state").stop()?;
+            return Ok(serde_json::json!({"ok":true}));
+        }
+        pilot::post(shared, route, body)
+    }))
+}
+
+pub(crate) fn select_kernel(channel: &str) -> Result<(), String> {
+    let shared = SHARED.get().ok_or("仅 Windows 托盘模式支持侧载内核")?;
+    if crate::update::writes_blocked() || crate::kernel::busy() {
+        return Err("内核或应用正在更新，请稍后重试".into());
+    }
+    let _web = crate::web::lock_kernel_switch()?;
+    if channel == crate::lab::ID {
+        return pilot::operation(shared, || pilot::activate(shared));
+    }
+    if !matches!(channel, "official" | "custom") {
+        return Err("未知的内核标识".into());
+    }
+    if pilot::selected(shared) {
+        let legacy = pilot::legacy_version(shared);
+        if legacy
+            .as_deref()
+            .and_then(|v| crate::kernel::channel(v).ok())
+            .is_none_or(|source| source == channel)
+        {
+            return pilot::operation(shared, || {
+                if !pilot::selected(shared) {
+                    return Err("内核选择已变化，请刷新并重试".into());
+                }
+                pilot::resume_legacy(shared, channel)
+            });
+        }
+    } else if kernel_status_version(&shared.base)
+        .as_deref()
+        .and_then(|v| crate::kernel::channel(v).ok())
+        == Some(channel)
+    {
+        return Ok(());
+    }
+    crate::kernel::select_installed(channel, &shared.base)
 }
 
 fn kernel_status_version(base: &str) -> Option<String> {
@@ -980,6 +1203,7 @@ fn start_kernel(shared: &Shared, force_tun: bool) -> Result<(), String> {
                 .as_ref()
                 .expect("active elevated session")
                 .start()?;
+            return Ok(());
         }
     } else {
         let mut kernel = shared.kernel.lock().expect("kernel process");
@@ -990,7 +1214,9 @@ fn start_kernel(shared: &Shared, force_tun: bool) -> Result<(), String> {
             *kernel = Some(start_detached(core, config)?);
         }
     }
-    wait_online(&shared.base, Duration::from_secs(15))
+    let kernel = shared.kernel.lock().expect("kernel process");
+    let child = kernel.as_ref().ok_or("找不到受管内核进程")?;
+    wait_online(&shared.base, config, child, Duration::from_secs(15))
 }
 
 fn ensure_elevated(shared: &Shared) -> Result<(), String> {
@@ -1019,23 +1245,27 @@ fn start_detached(core: &Path, config: &Path) -> Result<Child, String> {
         .map_err(|err| format!("无法启动 yamabiko：{err}"))
 }
 
-fn wait_online(base: &str, timeout: Duration) -> Result<(), String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_millis(300))
-        .timeout(Duration::from_millis(800))
-        .build();
+fn wait_online(base: &str, config: &Path, child: &Child, timeout: Duration) -> Result<(), String> {
     let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if agent
-            .get(&format!("{base}/status"))
-            .call()
-            .is_ok_and(|response| response.status() == 200)
-        {
+    while !child_exited(child, 0) && Instant::now() < deadline {
+        if local_control::request_child(
+            probe_agent(),
+            base,
+            (config, child),
+            "GET",
+            "/config/fields",
+            &[],
+            Some(1),
+        )
+        .is_ok_and(|response| {
+            response.status() == 200
+                && serde_json::from_reader::<_, Value>(response.into_reader()).is_ok()
+        }) {
             return Ok(());
         }
-        thread::sleep(Duration::from_millis(200));
+        thread::sleep(Duration::from_millis(100));
     }
-    Err("已请求启动 yamabiko，但控制接口未就绪；请检查 yamabiko.exe、wintun.dll 与配置".into())
+    Err("Yamabiko 自有管理接口未就绪，请检查内核和配置".into())
 }
 
 fn reg_open(access: u32) -> Option<HKEY> {

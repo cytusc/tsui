@@ -82,7 +82,7 @@ export function NodePicker({
   laneName: string
   onSwitched: () => void
 }) {
-  const { nodes, nodesProbing, nodesProbed, probingNode, probeNodes, probeNode, runBusy, busy, fields, status, gatewayTools, online } = useStore()
+  const { nodes, nodesProbing, nodesProbed, probingNode, probeNodes, probeNode, runBusy, busy, fields, status, gatewayTools, online, pilot } = useStore()
   const [query, setQuery] = useState('')
   const [region, setRegion] = useState('all')
   const [switching, setSwitching] = useState<string | null>(null)
@@ -163,8 +163,8 @@ export function NodePicker({
     <Dialog open={open} onOpenChange={(v) => { if (!busy && !switching) onOpenChange(v) }}>
       <DialogContent className="w-[min(540px,calc(100vw-32px))]">
         <DialogHeader>
-          <DialogTitle>{lane ? `${laneName} · 选择出口` : '漏网之鱼 · 选择默认出口'}</DialogTitle>
-          <DialogDescription>当前 {current ?? '—'} · 点击节点立即切换；延迟标「测」为最近一次节点探测值。</DialogDescription>
+          <DialogTitle>{pilot ? 'TsuLab · 选择节点' : lane ? `${laneName} · 选择出口` : '漏网之鱼 · 选择默认出口'}</DialogTitle>
+          <DialogDescription>当前 {current ?? '—'} · {pilot ? '兼容节点可直接切换，试点不执行连通性探测。' : '点击节点立即切换；延迟标「测」为最近一次节点探测值。'}</DialogDescription>
         </DialogHeader>
         <DialogBody>
           {lane && gatewayTools && (
@@ -208,7 +208,7 @@ export function NodePicker({
                 </button>
               )}
             </div>
-            <Button variant="secondary" disabled={nodesProbing || probingNode !== null} onClick={() => void probeNodes()}>
+            <Button variant="secondary" hidden={pilot} disabled={pilot || nodesProbing || probingNode !== null} onClick={() => void probeNodes()}>
               {nodesProbing ? '测速中…' : '全部测速'}
             </Button>
           </div>
@@ -242,7 +242,7 @@ export function NodePicker({
               const isCurrent = current === n.name
               const isLoaded = runtimeExits === null || runtimeExits.has(n.name)
               const isSwitching = switching === n.name
-              const usable = nodesProbed && n.ok && isLoaded
+              const usable = pilot ? online && n.supported === true && isLoaded : nodesProbed && n.ok && isLoaded
               const testing = probingNode?.name === n.name ? probingNode : null
               const testDisabled = !online || nodesProbing || probingNode !== null
               const disabled = !usable || busy || isCurrent || (lane !== null && strategy !== 'manual')
@@ -273,6 +273,8 @@ export function NodePicker({
                       </span>
                     ) : isSwitching ? (
                       <span className="shrink-0 text-[11.5px] text-muted-foreground">切换中…</span>
+                    ) : pilot ? (
+                      <span className="shrink-0 text-[11.5px] text-muted-foreground">{usable ? '可选择' : '试点暂不可用'}</span>
                     ) : !isLoaded ? (
                       <span className="shrink-0 text-[11.5px] text-amber">重启后可用</span>
                     ) : !nodesProbed ? (
@@ -286,7 +288,8 @@ export function NodePicker({
                   <Button
                     variant="ghost"
                     size="icon-sm"
-                    disabled={testDisabled}
+                    hidden={pilot}
+                    disabled={pilot || testDisabled}
                     onClick={() => void probeNode(n.name)}
                     title={testing ? `正在测试（第 ${testing.round}/${testing.total} 轮）` : '单独测试此节点（连续握手 3 次取最优）'}
                     aria-label={`测试节点 ${n.name}`}
@@ -300,7 +303,7 @@ export function NodePicker({
         </DialogBody>
         <DialogFooter>
           <span className="mr-auto hidden max-w-[300px] text-[11px] leading-snug text-muted-foreground sm:inline">
-            {lane && strategy !== 'manual'
+            {pilot ? '只影响新连接' : lane && strategy !== 'manual'
               ? '当前策略为自动选择/故障转移，改为「手动选择」后才能固定节点'
               : '不可用节点沉底 · 切换已运行的分流组即时生效'}
           </span>

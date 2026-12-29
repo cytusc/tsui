@@ -791,9 +791,9 @@ pub fn save_many_with_labels(
     edits: &[Edit],
     labels: &BTreeMap<String, String>,
 ) -> Result<ConfigSave, String> {
-    let url = format!("{base}/config");
     let read = || -> Result<String, String> {
-        let response = agent.get(&url).call().map_err(|_| "配置读取失败")?;
+        let response = crate::api::control(agent, base, "GET", "/config", &[], &[], None)
+            .map_err(|_| "配置读取失败")?;
         if response.status() != 200 {
             return Err("配置读取失败".into());
         }
@@ -857,13 +857,19 @@ pub fn save_many_with_labels(
     if read()? != raw {
         return Err("配置已变动，请刷新重试".into());
     }
-    let result = agent
-        .post(&url)
-        .send_bytes(updated.as_bytes())
-        .map_err(|err| match err {
-            ureq::Error::Status(code, _) => format!("内核拒绝配置 HTTP {code}"),
-            _ => "保存未确认，请刷新检查".into(),
-        })?;
+    let result = crate::api::control(
+        agent,
+        base,
+        "POST",
+        "/config",
+        &[],
+        updated.as_bytes(),
+        None,
+    )
+    .map_err(|_| "保存未确认，请刷新检查")?;
+    if result.status() >= 400 {
+        return Err(format!("内核拒绝配置 HTTP {}", result.status()));
+    }
     if result.status() != 200 {
         return Err("保存未确认，请刷新检查".into());
     }

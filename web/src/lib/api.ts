@@ -23,10 +23,16 @@ export async function request<T>(path: string, body?: unknown, signal?: AbortSig
 }
 
 let lastRuntime: string | undefined
+let statusSequence = 0
+let recordedStatusSequence = 0
 
 export async function readStatus(signal?: AbortSignal): Promise<Status> {
+  const sequence = ++statusSequence
   const data = await request<Status>('status', undefined, signal)
-  if (data.runtime) lastRuntime = data.runtime
+  if (data.runtime && sequence > recordedStatusSequence) {
+    lastRuntime = data.runtime
+    recordedStatusSequence = sequence
+  }
   return {
     ...data,
     lanes: data.lanes ?? [],
@@ -34,6 +40,8 @@ export async function readStatus(signal?: AbortSignal): Promise<Status> {
       bytes_down: data.stats?.bytes_down ?? 0,
       bytes_up: data.stats?.bytes_up ?? 0,
       rtt_ms: data.stats?.rtt_ms ?? null,
+      active_connections: data.stats?.active_connections,
+      total_connections: data.stats?.total_connections,
     },
   }
 }

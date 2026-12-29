@@ -4,6 +4,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ListCard, ListFoot, ListHead } from '@/components/ui/card'
 import { request } from '@/lib/api'
+import { useStore } from '@/lib/store'
 
 const channels = ['official', 'custom'] as const
 type Channel = typeof channels[number]
@@ -11,36 +12,72 @@ const labels = { official: '官方稳定版', custom: '自编译性能版' }
 const sources = { official: 'AFK-in-RL/yamabiko', custom: 'cytusc/yamabiko' }
 type LocalKernel = { version: string; hash: string }
 type Runtime = {
-  channel: Channel
+  channel: Channel | null
+  selected?: Channel | 'tsu-lab' | null
+  running?: Channel | 'tsu-lab' | null
   version: string
   managed: boolean
   busy: boolean
   os: string
   arch: string
   installed: Partial<Record<Channel, LocalKernel>>
+  pilot?: { selected: boolean; running: boolean; installed: boolean; mode: string; version?: string; running_version?: string; error?: string }
 }
 type Target = LocalKernel & { channel: Channel; from: string }
 const read = (signal?: AbortSignal) => request<Runtime>('kernel', undefined, signal)
 const normalize = (version: string) => version.replace(/^v/, '')
 
 export function KernelManager({ disabled }: { disabled: boolean }) {
+  const { status, pilot, duringKernelChange } = useStore()
+  const [selection, setSelection] = useState<Channel | 'tsu-lab' | 'stop'>()
+  const [selecting, setSelecting] = useState(false)
   const [runtime, setRuntime] = useState<Runtime>()
   const [checking, setChecking] = useState<Channel>()
   const [target, setTarget] = useState<Target>()
   const [message, setMessage] = useState('')
+  const pilotRuntime = runtime?.pilot
+  const pilotUnavailable = !pilotRuntime || (!pilotRuntime.running && (!pilotRuntime.installed || !pilotRuntime.version))
   useEffect(() => {
+    if (selecting) return
     const controller = new AbortController()
-    read(controller.signal).then(setRuntime).catch(() => {
-      if (!controller.signal.aborted) setMessage('无法读取内核，请确认已连接并刷新页面。')
+    read(controller.signal).then(current => {
+      if (!controller.signal.aborted) setRuntime(current)
+    }).catch(() => {
+      if (controller.signal.aborted) return
+      setRuntime(undefined)
+      setSelection(undefined)
     })
     return () => controller.abort()
-  }, [])
+  }, [status?.runtime, pilot, selecting])
+
+  async function select() {
+    if (!selection || disabled || selecting || !runtime || runtime.busy) return false
+    if ((selection === 'tsu-lab' || selection === 'stop') &&
+      (pilotUnavailable || pilotRuntime?.running !== (selection === 'stop'))) return false
+    setSelecting(true)
+    try {
+      await duringKernelChange(() => selection === 'stop'
+        ? request('kernel/stop', {})
+        : request('kernel/select', { channel: selection }))
+      setMessage(selection === 'stop' ? 'TsuLab 已停止。' : '内核已就绪。')
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '操作失败，请刷新运行状态。')
+    } finally {
+      await read().then(setRuntime).catch(() => setRuntime(undefined))
+      setSelecting(false)
+      setSelection(undefined)
+    }
+    return true
+  }
 
   async function check(channel: Channel) {
     setChecking(channel)
     setMessage('')
     try {
-      const current = await read()
+      const current = await read().catch(error => {
+        setRuntime(undefined)
+        throw error
+      })
       setRuntime(current)
       const saved = current.installed[channel]
       setMessage(current.channel === channel || saved
@@ -63,48 +100,54 @@ export function KernelManager({ disabled }: { disabled: boolean }) {
   }
 
   async function install() {
-    if (!target || disabled) return false
+    if (!target || disabled || !runtime?.managed || runtime.busy) return false
     try {
-      const result = await request<{ pending: boolean }>('kernel/confirm', target)
-      if (result.pending) {
-        setMessage('网关正在切换，等待路径健康检查…')
-        for (let i = 0; i < 75; i++) {
-          await new Promise(resolve => setTimeout(resolve, 2000))
-          const current = await read(AbortSignal.timeout(2500)).catch(() => undefined)
-          if (current && !current.busy && normalize(current.version) === normalize(target.version)) break
-          if (i > 3 && current && !current.busy) break
+      const current = await duringKernelChange(async () => {
+        const result = await request<{ pending: boolean }>('kernel/confirm', target)
+        if (result.pending) {
+          setMessage('网关正在切换，等待路径健康检查…')
+          for (let i = 0; i < 75; i++) {
+            await new Promise(resolve => setTimeout(resolve, 2000))
+            const current = await read(AbortSignal.timeout(2500)).catch(() => undefined)
+            if (current && !current.busy && normalize(current.version) === normalize(target.version)) break
+            if (i > 3 && current && !current.busy) break
+          }
         }
-      }
-      const current = await read()
+        return read()
+      })
       setRuntime(current)
       setMessage(normalize(current.version) === normalize(target.version)
         ? '新内核已通过运行检查。' : '切换未确认，请核对运行版本和网关日志。')
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '切换连接中断，请刷新核对运行状态。')
-      await read().then(setRuntime).catch(() => undefined)
+      await read().then(setRuntime).catch(() => setRuntime(undefined))
     } finally {
       setTarget(undefined)
     }
     return true
   }
 
+  const running = runtime?.running === undefined ? runtime?.channel : runtime.running
+  const selected = runtime?.selected === undefined && !runtime?.pilot?.selected ? runtime?.channel : runtime?.selected
   return (
     <ListCard>
       <ListHead>内核管理
         {runtime && <span className="ml-auto font-mono text-[11.5px] font-normal text-muted-foreground">{runtime.os} · {runtime.arch}</span>}
       </ListHead>
       {channels.map(channel => {
-        const active = runtime?.channel === channel
+        const active = running === channel
+        const resident = runtime?.pilot?.selected && (runtime.channel === channel || runtime.channel === null)
         const saved = runtime?.installed[channel]
-        const ready = saved && (!active || normalize(saved.version) !== normalize(runtime.version))
-        const locked = disabled || !runtime?.managed || !!checking || !!target
+        const ready = saved && (!active || normalize(saved.version) !== normalize(runtime?.version ?? ''))
+        const locked = disabled || !runtime?.managed || runtime.busy || !!checking || !!target || !!selection || selecting
         return (
           <div key={channel} className="flex flex-wrap items-center gap-2 border-b border-line-2 px-3.5 py-2.5">
             <div className="min-w-0 flex-1 basis-[180px]">
               <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-medium text-fg-2">
                 {labels[channel]}
                 {channel === 'official' && <Badge plain variant="muted">默认</Badge>}
-                {active && <Badge plain variant="green">运行中 · {runtime.version}</Badge>}
+                {selected === channel && <Badge plain variant="accent">已选中</Badge>}
+                {active && runtime && <Badge plain variant="green">运行中 · {runtime.version}</Badge>}
                 {ready && <Badge plain variant="accent">已安装 · {saved.version}</Badge>}
               </div>
               <div className="mt-0.5 text-[11.5px] text-muted-foreground">{sources[channel]}</div>
@@ -114,7 +157,10 @@ export function KernelManager({ disabled }: { disabled: boolean }) {
                 onClick={() => void check(channel)}>
                 {checking === channel ? '正在处理…' : (active || saved ? '检查更新' : '下载安装')}
               </Button>
-              {ready && runtime && (
+              {resident && (
+                <Button size="sm" disabled={locked} onClick={() => setSelection(channel)}>切回此内核</Button>
+              )}
+              {ready && runtime && (!resident || normalize(saved.version) !== normalize(runtime.version)) && (
                 <Button size="sm" disabled={locked}
                   onClick={() => setTarget({ ...saved, channel, from: runtime.version })}>
                   {active ? '应用更新' : '切换内核'}
@@ -124,7 +170,30 @@ export function KernelManager({ disabled }: { disabled: boolean }) {
           </div>
         )
       })}
-      <ListFoot><span role="status">{message || (runtime && !runtime.managed
+      <div className="flex flex-wrap items-center gap-2 border-b border-line-2 px-3.5 py-2.5">
+        <div className="min-w-0 flex-1 basis-[180px]">
+          <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-medium text-fg-2">
+            TsuLab（Rust）
+            <Badge plain variant="muted">实验性</Badge>
+            {pilotRuntime?.selected && <Badge plain variant="accent">已选中</Badge>}
+            {pilotRuntime?.running && <Badge plain variant="green">运行中 · {pilotRuntime.running_version}</Badge>}
+          </div>
+          <div className="mt-0.5 text-[11.5px] text-muted-foreground">
+            {pilotRuntime ? (pilotRuntime.installed ? `已侧载 ${pilotRuntime.version ?? ''}` : '将 tsu-lab.exe 放到 TSUI 同目录') : '状态未知'}
+            {' · 回环代理 · TCP 目标 · 基础 Tsubasa'}
+          </div>
+          {pilotRuntime?.error && <p className="text-xs text-destructive">{pilotRuntime.error}</p>}
+        </div>
+        <Button size="sm" disabled={disabled || runtime?.busy || selecting || !!checking || !!target || !!selection || pilotUnavailable}
+          onClick={() => setSelection(pilotRuntime?.running ? 'stop' : 'tsu-lab')}>
+          {pilotRuntime?.running ? '停止 TsuLab' : pilotRuntime?.selected ? '启动 TsuLab' : '切换内核'}
+        </Button>
+      </div>
+      <ConfirmDialog open={!!selection} onOpenChange={open => { if (!open && !selecting) setSelection(undefined) }}
+        title={selection === 'stop' ? '停止 TsuLab' : '确认更换或启动内核'}
+        confirmLabel={selection === 'stop' ? '停止' : '继续'} onConfirm={select}
+        description="操作可能短暂中断连接。TsuLab 试点要求代理模式与兼容的基础 Tsubasa 节点。" />
+      <ListFoot><span role="status">{message || (!runtime ? '未获取内核状态，请确认已连接并刷新页面。' : !runtime.managed
         ? '当前为外部内核，请通过托盘或受管网关切换。' : '已安装的内核可离线切换，配置和分流保持不变。')}</span></ListFoot>
       <ConfirmDialog open={!!target} onOpenChange={open => { if (!open) setTarget(undefined) }}
         title="确认更换内核" confirmLabel="开始切换内核" onConfirm={install}
@@ -134,8 +203,8 @@ export function KernelManager({ disabled }: { disabled: boolean }) {
             <div className="grid gap-2 sm:grid-cols-2">
               <div className="rounded-xl border border-line-2 bg-secondary p-3">
                 <div className="text-xs text-muted-foreground">当前运行</div>
-                <div className="mt-2 text-sm font-semibold">{labels[runtime.channel]}</div>
-                <div className="mt-1 break-all font-mono text-xs">v{normalize(runtime.version)}</div>
+                <div className="mt-2 text-sm font-semibold">{running === 'tsu-lab' ? 'TsuLab（Rust）' : running ? labels[running] : '离线'}</div>
+                {running && <div className="mt-1 break-all font-mono text-xs">{running === 'tsu-lab' ? runtime.pilot?.running_version : `v${normalize(runtime.version)}`}</div>}
               </div>
               <div className="rounded-xl border border-primary/30 bg-primary-soft p-3">
                 <div className="text-xs font-medium text-primary">即将切换 · 已安装</div>
