@@ -27,45 +27,106 @@ pub struct Projection {
     pub proxy_address: SocketAddr,
 }
 
-pub fn tun_policy(input: &DocumentMut) -> Result<(), String> {
-    for key in ["rules", "dns", "tun-addr", "gateway"] {
+pub fn tun_policy_issues(input: &DocumentMut) -> Vec<String> {
+    let mut issues = Vec::new();
+    for key in ["rules", "gateway"] {
         if input
             .get(key)
-            .is_some_and(|v| !v.as_array().is_some_and(Array::is_empty))
+            .is_some_and(|item| !item.as_array().is_some_and(Array::is_empty))
         {
-            return Err(format!("TsuLab TUN 无法继承 {key}，保留原内核"));
+            issues.push(key.to_owned());
+        }
+    }
+    if let Some(item) = input.get("dns") {
+        let valid = item.as_array().is_some_and(|servers| {
+            servers.len() <= 8
+                && servers.iter().all(|value| {
+                    value
+                        .as_str()
+                        .is_some_and(|s| s.parse::<std::net::Ipv4Addr>().is_ok())
+                })
+        });
+        if !valid {
+            issues.push("dns".to_owned());
+        }
+    }
+    if let Some(item) = input.get("tun-addr") {
+        let valid = item.as_str().is_some_and(|s| {
+            s.split_once('/').is_some_and(|(ip, bits)| {
+                ip.parse::<std::net::Ipv4Addr>().is_ok()
+                    && bits
+                        .parse::<u8>()
+                        .is_ok_and(|bits| (1..=30).contains(&bits))
+            })
+        });
+        if !valid {
+            issues.push("tun-addr".to_owned());
+        }
+    }
+    if let Some(item) = input.get("lanes") {
+        let valid = item.as_table_like().is_some_and(|table| {
+            table.iter().all(|(name, value)| {
+                !name.trim().is_empty() && value.as_str().is_some_and(|s| !s.trim().is_empty())
+            })
+        });
+        if !valid {
+            issues.push("lanes".to_owned());
         }
     }
     for section in ["route", "apps", "names", "streams"] {
-        let Some(table) = input.get(section) else {
+        let Some(item) = input.get(section) else {
             continue;
         };
-        for (key, item) in table
-            .as_table_like()
-            .ok_or_else(|| format!("{section} 格式无效"))?
-            .iter()
-        {
+        let Some(table) = item.as_table_like() else {
+            issues.push(section.to_owned());
+            continue;
+        };
+        for (key, item) in table.iter() {
             let supported = match (section, key) {
                 ("route", "direct") => item
                     .as_array()
                     .is_some_and(|a| a.iter().all(|v| v.as_str().is_some())),
-                ("route", "rules") | ("apps", "direct") => {
+                ("route", "rules") => item
+                    .as_array()
+                    .is_some_and(|a| a.iter().all(|v| v.as_str().is_some())),
+                ("route", "refresh") => true,
+                ("route", "ipv6") => {
+                    matches!(item.as_str(), Some("" | "direct" | "block" | "proxy"))
+                }
+                ("route", "domestic") => matches!(item.as_str(), Some("" | "cn" | "none")),
+                ("route", "china-direct") => item.as_bool() == Some(false),
+                ("apps", "enabled") => item.as_bool() == Some(false),
+                ("apps", "smart-dns") => {
+                    table.get("enabled").and_then(Item::as_bool) == Some(false)
+                        && item
+                            .as_str()
+                            .is_some_and(|value| value.parse::<std::net::Ipv4Addr>().is_ok())
+                }
+                ("apps", "direct" | "smart" | "proxy") => {
                     item.as_array().is_some_and(Array::is_empty)
                 }
-                ("route", "refresh") => true,
-                ("route", "ipv6") => item.as_str() == Some("direct"),
-                ("route", "china-direct") => item.as_bool() == Some(false),
-                ("names", "enabled") => item.as_bool() == Some(true),
+                ("names", "enabled" | "auto") => item.as_bool().is_some(),
+                ("streams", "tcp") => item.as_bool() == Some(true),
                 _ => false,
             };
             if !supported {
-                return Err(format!(
-                    "TsuLab TUN 无法继承 {section}.{key} 分流策略，保留原内核"
-                ));
+                issues.push(format!("{section}.{key}"));
             }
         }
     }
-    Ok(())
+    issues
+}
+
+pub fn tun_policy(input: &DocumentMut) -> Result<(), String> {
+    let issues = tun_policy_issues(input);
+    if issues.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "TsuLab TUN 无法继承 {}，保留原内核",
+            issues.join("、")
+        ))
+    }
 }
 
 pub fn mode(input: &DocumentMut) -> Result<&'static str, String> {
@@ -126,41 +187,15 @@ pub fn project_with(
     {
         return Err("TsuLab 需要不同的回环代理与 IPv4 控制地址".into());
     }
+    let catalog = catalog(&input, inspect)?;
+    let current = catalog.active(&input, active)?.to_owned();
     let Catalog {
         nodes,
         names,
         urls,
         managed,
-        legacy_default,
-    } = catalog(&input, inspect)?;
-    let previous = input
-        .get("active")
-        .and_then(Item::as_str)
-        .unwrap_or_default();
-    let active = if active.is_empty() { previous } else { active };
-    let selected = |key: &str| {
-        nodes
-            .iter()
-            .find(|node| node["supported"] == true && node["id"] == key)
-            .and_then(|node| node["name"].as_str())
-    };
-    let active = if let Some(id) = active.strip_prefix("@tsui:") {
-        selected(id).ok_or("所选节点已变化，请重新选择")?
-    } else {
-        active
-    };
-    let current = if active.is_empty() {
-        names
-            .iter()
-            .find(|name| Some(name.as_str()) == legacy_default)
-            .or_else(|| names.first())
-            .ok_or("没有可用于 TsuLab 的兼容节点")?
-    } else {
-        names
-            .iter()
-            .find(|name| name.as_str() == active)
-            .ok_or("TsuLab 当前节点已不可用，请重新选择节点")?
-    };
+        ..
+    } = catalog;
     let mut config = DocumentMut::new();
     config["mode"] = value(mode);
     if mode == "adapter" {
@@ -169,7 +204,9 @@ pub fn project_with(
         if let Some(direct) = input.get("route").and_then(|r| r.get("direct")) {
             config["managed-direct"] = direct.clone();
         }
-        for key in ["tun", "tun-mtu"] {
+        for key in [
+            "tun", "tun-mtu", "tun-addr", "dns", "lanes", "route", "names",
+        ] {
             if let Some(item) = input.get(key) {
                 config[key] = item.clone();
             }
@@ -187,6 +224,54 @@ pub fn project_with(
         nodes,
         proxy_address: listen,
     })
+}
+
+impl Catalog<'_> {
+    pub fn active(&self, input: &DocumentMut, active: &str) -> Result<&str, String> {
+        let active = if active.is_empty() {
+            input
+                .get("active")
+                .and_then(Item::as_str)
+                .unwrap_or_default()
+        } else {
+            active
+        };
+        if let Some(id) = active.strip_prefix("@tsui:") {
+            return self
+                .nodes
+                .iter()
+                .find(|node| node["supported"] == true && node["id"] == id)
+                .and_then(|node| node["name"].as_str())
+                .ok_or_else(|| "所选节点已变化，请重新选择".into());
+        }
+        if active.is_empty() {
+            self.names
+                .iter()
+                .find(|name| Some(name.as_str()) == self.legacy_default)
+                .or_else(|| self.names.first())
+                .map(String::as_str)
+                .ok_or_else(|| "没有可用于 TsuLab 的兼容节点".into())
+        } else {
+            self.names
+                .iter()
+                .find(|name| name.as_str() == active)
+                .map(String::as_str)
+                .ok_or_else(|| "TsuLab 当前节点已不可用，请重新选择节点".into())
+        }
+    }
+
+    pub fn tun_node(&self, input: &DocumentMut, active: &str) -> Result<(), String> {
+        let active = self.active(input, active)?;
+        if self
+            .nodes
+            .iter()
+            .any(|node| node["name"] == active && node["supported"] == true && node["udp"] == true)
+        {
+            Ok(())
+        } else {
+            Err("当前节点不支持 UDP 目标，无法启动 TsuLab TUN".into())
+        }
+    }
 }
 
 pub fn catalog(
@@ -277,8 +362,23 @@ pub fn catalog(
             && url.port().is_some_and(|p| p > 0)
             && url.query_pairs().all(|(key, val)| match key.as_ref() {
                 "transport" => val == "udp",
-                "look" => val.is_empty() || val == "none",
+                "look" => val.is_empty() || val == "none" || val == "quic",
+                "sni" => {
+                    !val.is_empty()
+                        && val.len() <= 253
+                        && !val.chars().any(|c| c.is_control() || c.is_whitespace())
+                }
+                "hop" => val.split_once('-').is_some_and(|(a, b)| {
+                    a.parse::<u16>().is_ok_and(|a| a > 0)
+                        && b.parse::<u16>().is_ok_and(|b| b > 0)
+                        && a <= b
+                }),
                 "obfs" => val.is_empty(),
+                // Yamabiko uses ip= during initial configuration, not to dial a node.
+                "ip" => val.split_once('/').is_some_and(|(ip, bits)| {
+                    ip.parse::<std::net::Ipv4Addr>().is_ok()
+                        && bits.parse::<u8>().is_ok_and(|bits| bits <= 32)
+                }),
                 _ => false,
             })
             && (!url.username().is_empty()
@@ -385,7 +485,7 @@ pub fn catalog(
             urls.push(url.as_str());
             names.push(label.clone());
         }
-        nodes.push(json!({"id":id,"name":label,"transport":transport,"protocol":"Tsubasa","subscribed":subscribed(original),"supported":supported,"ok":false,"rtt_ms":null}));
+        nodes.push(json!({"id":id,"name":label,"transport":transport,"protocol":"Tsubasa","subscribed":subscribed(original),"supported":supported,"udp":supported,"reason":"","ok":false,"rtt_ms":null}));
     }
     for uri in input
         .get("tsui-extra")
@@ -465,7 +565,7 @@ pub fn catalog(
             urls.push(uri.as_str());
             names.push(label.clone());
         }
-        nodes.push(json!({"id":id,"name":label,"transport":kind,"protocol":kind,"supported":supported,"reason":reason,"subscribed":subscribed(uri),"ok":false,"rtt_ms":null}));
+        nodes.push(json!({"id":id,"name":label,"transport":kind,"protocol":kind,"supported":supported,"udp":supported && meta["udp"] == true,"reason":reason,"subscribed":subscribed(uri),"ok":false,"rtt_ms":null}));
     }
     if salt.is_some() {
         for node in &mut nodes {
@@ -508,18 +608,98 @@ mod tests {
 
     #[test]
     fn managed_tun_policy() {
-        let raw = "mode='adapter'\nnodes=['tsubasa://fixture@127.0.0.1:443#A']\n[route]\ndirect=['10.0.0.0/8']";
+        let raw = "mode='adapter'\nnodes=['tsubasa://fixture@127.0.0.1:443#A']\n[route]\ndirect=['10.0.0.0/8']\nrules=['suffix,lan,direct']\n[lanes]\nlan='A'";
         let control = "127.0.0.1:19361".parse().unwrap();
         let projected = project(raw, control, "A").unwrap();
         assert_eq!(
             projected.config["managed-direct"][0].as_str(),
             Some("10.0.0.0/8")
         );
+        assert_eq!(
+            projected.config["route"]["rules"][0].as_str(),
+            Some("suffix,lan,direct")
+        );
+        assert_eq!(projected.config["lanes"]["lan"].as_str(), Some("A"));
         assert!(
-            project(&format!("{raw}\nrules=['suffix,lan,direct']"), control, "A")
+            project(&format!("gateway='10.0.0.1'\n{raw}"), control, "A")
                 .err()
                 .unwrap()
-                .contains("route.rules")
+                .contains("gateway")
+        );
+    }
+
+    #[test]
+    fn managed_tun_reports_all_incompatible_policy_fields() {
+        let doc = r#"
+dns = ['192.0.2.1', '192.0.2.2']
+tun-addr = '10.9.0.2/24'
+[route]
+domestic = 'cn'
+ipv6 = 'block'
+rules = ['suffix,example.invalid,direct']
+[apps]
+enabled = false
+smart-dns = '192.0.2.3'
+direct = []
+smart = []
+proxy = []
+[names]
+enabled = true
+auto = true
+[streams]
+tcp = true
+[lanes]
+fallback = 'example'
+"#
+        .parse()
+        .unwrap();
+        assert!(tun_policy_issues(&doc).is_empty());
+        let unsupported: DocumentMut = "rules = ['suffix,lan,direct']\ngateway = '10.0.0.1'\n[names]\nenabled = true\nextra = true\n"
+            .parse()
+            .unwrap();
+        assert_eq!(
+            tun_policy_issues(&unsupported),
+            ["rules", "gateway", "names.extra"]
+        );
+    }
+
+    #[test]
+    fn tsubasa_address_hint_does_not_make_udp_available() {
+        let doc = r#"
+nodes = ["tsubasa://fixture@127.0.0.1:443?ip=10.9.0.2%2F24#plain"]
+active = "plain"
+"#
+        .parse()
+        .unwrap();
+        let catalog = catalog(&doc, |_| Ok(vec![])).unwrap();
+        assert_eq!(catalog.active(&doc, "").unwrap(), "plain");
+        assert_eq!(catalog.nodes[0]["supported"], true);
+        assert_eq!(catalog.nodes[0]["udp"], true);
+        assert!(catalog.tun_node(&doc, "").is_ok());
+    }
+
+    #[test]
+    fn tsubasa_look_options_are_supported() {
+        let doc = r#"
+nodes = ["tsubasa://fixture@127.0.0.1:443?look=quic&sni=example.com&hop=15000-15999#quic"]
+active = "quic"
+"#
+        .parse()
+        .unwrap();
+        let catalog = catalog(&doc, |_| Ok(vec![])).unwrap();
+        assert_eq!(catalog.nodes[0]["supported"], true);
+        assert_eq!(catalog.nodes[0]["udp"], true);
+        let projected = project(
+            "mode='adapter'\nnodes=['tsubasa://fixture@127.0.0.1:443?look=quic&sni=example.com&hop=15000-15999#quic']",
+            "127.0.0.1:19361".parse().unwrap(),
+            "quic",
+        )
+        .unwrap();
+        assert!(
+            projected.config["nodes"][0]
+                .as_str()
+                .unwrap()
+                .contains("look=quic")
         );
     }
 

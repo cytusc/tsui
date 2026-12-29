@@ -222,7 +222,7 @@ pub(crate) fn subscription_entries(body: &str, entries: &[String]) -> Result<Vec
         .map_err(|_| "无法定位内核")?
         .with_file_name("tsu-lab.exe");
     if matches!(version(&exe)?.as_str(), "0.1.2" | "0.1.1" | "0.1.0") {
-        return Err("请升级 TsuLab 至 0.1.3".into());
+        return Err("请升级 TsuLab 至 0.1.4".into());
     }
     if entries.is_empty() {
         return pipe_nodes(&exe, "--split-mihomo", body.as_bytes().to_vec(), None)?
@@ -466,7 +466,8 @@ impl Plan {
             }
         })
         .map_err(|error| {
-            if tun && let Err(cleanup) = wait_network_job(&job) {
+            if tun && let Err(cleanup) = wait_network_job(&job).and_then(|()| verify_released(exe))
+            {
                 return format!("{error}，{cleanup}");
             }
             error

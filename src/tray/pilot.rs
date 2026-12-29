@@ -131,16 +131,21 @@ pub(super) fn auto_start(shared: &Shared) -> Result<(), String> {
 }
 
 pub(super) fn tun_available(path: &Path) -> Result<(), String> {
-    if std::env::var("TSULAB_ISOLATED_TUN").as_deref() != Ok("1") {
-        return Err("受管 TUN 尚待隔离 Windows 网络验收，仅限专用测试环境".into());
-    }
+    let mut issues = Vec::new();
     if !super::is_elevated() {
-        return Err("受管 TUN 需要管理员权限".into());
+        issues.push("受管 TUN 需要管理员权限");
+    }
+    if !path.is_file() {
+        issues.push("请将 tsu-lab.exe 放在 TSUI 程序同目录");
     }
     if !path.with_file_name("wintun.dll").is_file() {
-        return Err("TsuLab 同目录缺少 wintun.dll".into());
+        issues.push("TsuLab 同目录缺少 wintun.dll");
     }
-    Ok(())
+    if issues.is_empty() {
+        Ok(())
+    } else {
+        Err(issues.join("；"))
+    }
 }
 
 pub(super) fn activate(shared: &Shared) -> Result<(), String> {
@@ -403,8 +408,36 @@ pub(super) fn tun_entry(shared: &Shared) -> Result<(), String> {
     let doc = offline::managed_source(config(shared)?)?
         .parse()
         .map_err(|_| "无法读取分流配置")?;
-    lab::tun_policy(&doc)?;
-    tun_available(&exe(shared))
+    let exe = exe(shared);
+    let selection = shared.pilot.lock().expect("pilot state").selected.clone();
+    let fields = (!selection.lab())
+        .then(|| super::kernel_fields(&shared.base))
+        .flatten();
+    let active = fields
+        .as_ref()
+        .and_then(|v| v["active"].as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&selection.active);
+    let mut issues = Vec::new();
+    if let Err(error) = lab::tun_policy(&doc) {
+        issues.push(error);
+    }
+    if fields.as_ref().is_some_and(|v| !super::is_tun(v)) {
+        issues.push("当前内核与配置文件模式不一致，保持现状".into());
+    }
+    if let Err(error) = lab::catalog(&doc, |entries| lab_process::inspect(&exe, entries))
+        .and_then(|catalog| catalog.tun_node(&doc, active))
+    {
+        issues.push(error);
+    }
+    if let Err(error) = tun_available(&exe) {
+        issues.push(error);
+    }
+    if issues.is_empty() {
+        Ok(())
+    } else {
+        Err(issues.join("；"))
+    }
 }
 
 pub(super) fn preview(shared: &Shared) -> Result<Value, String> {
