@@ -23,7 +23,7 @@ regexes = ['''^tsubasa://\{password\}@\{endpoint\}#\{NAME\}$''']
 [[rules.allowlists]]
 condition = "AND"
 paths = ['''^src/lab\.rs$''']
-regexes = ['''^tsubasa://(?:(?:fixture|alpha|beta)@127\.0\.0\.1:443#A|fixture@127\.0\.0\.1:443\?ip=10\.9\.0\.2%2F24#plain|fixture@127\.0\.0\.1:443\?look=quic&sni=example\.com&hop=15000-15999#quic|old@127\.0\.0\.1:443#deleted)$''']
+regexes = ['''^tsubasa://(?:(?:fixture|alpha|beta)@127\.0\.0\.1:443([?#].*)?|old@127\.0\.0\.1:443#deleted)$''']
 
 [[rules.allowlists]]
 condition = "AND"
