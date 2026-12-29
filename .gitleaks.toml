@@ -19,6 +19,18 @@ condition = "AND"
 paths = ['''^deploy/perf9/home\.py$''']
 regexes = ['''^tsubasa://\{password\}@\{endpoint\}#\{NAME\}$''']
 
+# Literal loopback fixtures only. Keep all other credentials in these files covered.
+[[rules.allowlists]]
+condition = "AND"
+paths = ['''^src/lab\.rs$''']
+regexes = ['''^tsubasa://(?:(?:fixture|alpha|beta)@127\.0\.0\.1:443#A|old@127\.0\.0\.1:443#deleted)$''']
+
+[[rules.allowlists]]
+condition = "AND"
+paths = ['''^src/offline\.rs$''']
+regexTarget = "line"
+regexes = ['''^\s*add_node\(&path,"tsubasa://alpha@127\.0\.0\.1:19002#A\\ntsubasa://beta@127\.0\.0\.1:19002#A\\ntrojan://private@127\.0\.0\.1:19003#A"\)\.unwrap\(\);\s*$''']
+
 [[rules]]
 id = "subscription-url"
 description = "Subscription URL with a token or private path"
