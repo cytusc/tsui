@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { LayoutGrid, List as ListIcon, Play, Plus, RefreshCw, Replace } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown, LayoutGrid, List as ListIcon, Play, Plus, RefreshCw, Replace } from 'lucide-react'
 import { Dot, PageHead } from '@/components/chrome'
-import { NodeLatencyPair, Rtt, nodeLatencyTone, rttClass } from '@/components/dialogs'
+import { NodeLatencyCells, NodeLatencyPair, Rtt, nodeLatencyTone, rttClass } from '@/components/dialogs'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Empty, ListCard, ListFoot, ListHead } from '@/components/ui/card'
@@ -22,6 +22,43 @@ import { hasLatencyPair, nodeLatencyMs, nodeUsable } from '@/lib/model'
 import { cn } from '@/lib/utils'
 import type { NodeInfo } from '@/lib/api'
 
+function SortHeader({
+  label,
+  active,
+  dir,
+  onClick,
+  className,
+}: {
+  label: string
+  active: boolean
+  dir: 'asc' | 'desc' | null
+  onClick: () => void
+  className?: string
+}) {
+  const next = dir === 'asc' ? '降序' : '升序'
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={`按 ${label}${label === '节点' ? '名称' : '延迟'}${next}排列`}
+      className={cn(
+        'inline-flex items-center gap-1 whitespace-nowrap text-[10.5px] font-medium tracking-[.04em] transition-colors hover:text-foreground',
+        active ? 'text-foreground' : 'text-faint',
+        className,
+      )}
+    >
+      {label}
+      {active && dir === 'asc' ? (
+        <ArrowUp className="size-3" />
+      ) : active && dir === 'desc' ? (
+        <ArrowDown className="size-3" />
+      ) : (
+        <ArrowUpDown className="size-3 opacity-40" />
+      )}
+    </button>
+  )
+}
+
 function Stat({ label, children, hint }: { label: string; children: ReactNode; hint?: ReactNode }) {
   return (
     <div className="min-w-0 bg-card px-3.5 py-3">
@@ -33,6 +70,8 @@ function Stat({ label, children, hint }: { label: string; children: ReactNode; h
 }
 
 type NodeView = 'list' | 'card'
+type NodeSortKey = 'name' | 'ping' | 'urltest'
+type NodeSortState = { key: NodeSortKey; dir: 'asc' | 'desc' } | null
 const NODE_VIEW_KEY = 'tsu.provider.nodeView'
 
 function readNodeView(): NodeView {
@@ -197,11 +236,28 @@ export function ProviderView() {
   const [nodeView, setNodeView] = useState<NodeView>(readNodeView)
   const [search,setSearch] = useState('')
   const [protocol,setProtocol] = useState('')
-  const [sort, setSort] = useState('')
+  const [sort, setSort] = useState<NodeSortState>(null)
   const protocols = [...new Set(nodes.map(n => n.protocol ?? n.transport))]
   const visible = nodes.filter(n => (!protocol || !protocols.includes(protocol) || (n.protocol ?? n.transport) === protocol) && n.name.toLowerCase().includes(search.trim().toLowerCase()))
-  if (sort === 'name') visible.sort((a,b)=>a.name.localeCompare(b.name))
-  if (sort === 'latency') visible.sort((a,b)=>Number(nodeUsable(b))-Number(nodeUsable(a))||(nodeLatencyMs(a) ?? Infinity)-(nodeLatencyMs(b) ?? Infinity))
+  if (sort?.key === 'name') {
+    visible.sort((a,b)=>a.name.localeCompare(b.name,'zh-CN')*(sort.dir === 'asc' ? 1 : -1))
+  } else if (sort) {
+    const direction = sort.dir === 'asc' ? 1 : -1
+    const metricOf = (node: NodeInfo) => {
+      const metric = sort.key === 'ping' ? node.ping : node.urltest
+      return metric?.ok && metric.ms != null ? metric.ms : null
+    }
+    visible.sort((a,b) => {
+      const av = metricOf(a)
+      const bv = metricOf(b)
+      if (av == null) return bv == null ? a.name.localeCompare(b.name,'zh-CN') : 1
+      if (bv == null) return -1
+      return (av - bv) * direction || a.name.localeCompare(b.name,'zh-CN')
+    })
+  }
+  const toggleSort = (key: NodeSortKey) => {
+    setSort(cur => cur?.key === key ? { key, dir: cur.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' })
+  }
 
   const choose = async (node:api.NodeInfo) => {
     try {
@@ -434,9 +490,6 @@ export function ProviderView() {
         </ListHead>
         <div className="flex gap-3 p-3 text-xs">
           <input aria-label="搜索节点" className="min-w-0 flex-1 bg-transparent" placeholder="搜索节点…" value={search} onChange={e=>setSearch(e.target.value)} />
-          <select aria-label="节点排序" className="bg-card" value={sort} onChange={e=>setSort(e.target.value)}>
-            <option value="">默认排序</option><option value="name">名称</option><option value="latency">延迟</option>
-          </select>
           <select aria-label="筛选协议" className="bg-card" value={protocol} onChange={e=>setProtocol(e.target.value)}>
             <option value="">全部协议</option>
             {protocols.map(p=><option key={p} value={p}>{p}</option>)}
@@ -487,9 +540,34 @@ export function ProviderView() {
         ) : nodeView === 'list' ? (
           <div>
             <div className="hidden grid-cols-[minmax(0,1fr)_96px_168px_32px] items-center gap-3 border-b border-line-2 bg-card-2/60 px-3.5 py-1.5 text-[10.5px] font-medium tracking-[.04em] text-faint sm:grid">
-              <span>节点</span>
+              <SortHeader
+                label="节点"
+                active={sort?.key === 'name'}
+                dir={sort?.key === 'name' ? sort.dir : null}
+                onClick={() => toggleSort('name')}
+                className="justify-self-start"
+              />
               <span className="text-center">传输</span>
-              <span className={pilot ? undefined : 'text-right'}>{pilot ? 'Ping / URLTest' : '延迟 / 状态'}</span>
+              {pilot ? (
+                <span className="grid grid-cols-[68px_92px] items-center gap-2">
+                  <SortHeader
+                    label="Ping"
+                    active={sort?.key === 'ping'}
+                    dir={sort?.key === 'ping' ? sort.dir : null}
+                    onClick={() => toggleSort('ping')}
+                    className="justify-self-start"
+                  />
+                  <SortHeader
+                    label="URLTest"
+                    active={sort?.key === 'urltest'}
+                    dir={sort?.key === 'urltest' ? sort.dir : null}
+                    onClick={() => toggleSort('urltest')}
+                    className="justify-self-start"
+                  />
+                </span>
+              ) : (
+                <span className="text-right">延迟 / 状态</span>
+              )}
               <span className="text-center">测试</span>
             </div>
             {visible.map((n) => {
@@ -518,7 +596,7 @@ export function ProviderView() {
                     {n.supported === false ? (
                       <span className="truncate text-xs text-muted-foreground" title={n.reason || '参数不兼容'}>{n.reason || '参数不兼容'}</span>
                     ) : pilot ? (
-                      <NodeLatencyPair node={n} />
+                      <NodeLatencyCells node={n} />
                     ) : (
                       <ProbeReadout node={n} online={online} nodesProbed={nodesProbed} probing={nodesProbing} testing={testing} />
                     )}

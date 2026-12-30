@@ -117,6 +117,30 @@ export function NodeLatencyPair({ node, className }: { node: api.NodeInfo; class
   )
 }
 
+/** 表头已拆分的 Ping / URLTest 数值列，列宽与 NodeLatencyPair 保持一致。 */
+export function NodeLatencyCells({ node, className }: { node: api.NodeInfo; className?: string }) {
+  const ping = metricReadout(node.ping)
+  const url = metricReadout(node.urltest)
+  return (
+    <span className={cn('inline-grid shrink-0 grid-cols-[68px_92px] items-baseline gap-2 whitespace-nowrap font-mono text-[11px] tabular-nums', className)}>
+      <span
+        className="inline-flex items-baseline gap-0.5"
+        title={`Ping：ICMP 往返延迟${ping.title ? `（${ping.title}）` : ''}`}
+      >
+        <span className={ping.className}>{ping.text}</span>
+        {ping.unit && <span className="text-[9.5px] text-faint">ms</span>}
+      </span>
+      <span
+        className="inline-flex items-baseline gap-0.5"
+        title={`URLTest：经节点访问 gstatic 204 的 HTTPS 延迟${url.title ? `（${url.title}）` : ''}`}
+      >
+        <span className={url.className}>{url.text}</span>
+        {url.unit && <span className="text-[9.5px] text-faint">ms</span>}
+      </span>
+    </span>
+  )
+}
+
 /* ── 出口节点选择 ─────────────────────────────────────────────────────── */
 
 export function NodePicker({
