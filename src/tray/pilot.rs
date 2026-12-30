@@ -3,6 +3,7 @@ use super::{
     lab_process::{self, Plan, Process},
 };
 use crate::{
+    config::{self, Edit, Field},
     lab::{self, Selection},
     offline,
 };
@@ -472,7 +473,7 @@ pub(super) fn snapshot(shared: &Shared) -> Value {
         "running_version":running,"installed":installed,"version":version.as_ref().ok().and_then(|v| v.as_ref()),
         "mode":mode.as_ref().ok(),"blocked":blocked,"error":state.error.as_ref().or_else(|| version.as_ref().err()),
         "legacy_version":state.selected.legacy_version,
-        "capabilities":{"http_connect":true,"socks5":true,"tcp_targets":true,"udp_targets":status["udp_targets"]==true,"tun":status["tun"]==true,"system_proxy":false,"gateway":false,"rules":false,"logs":false}})
+        "capabilities":{"http_connect":true,"socks5":true,"tcp_targets":true,"udp_targets":status["udp_targets"]==true,"tun":status["tun"]==true,"system_proxy":false,"gateway":false,"rules":status["tun"]==true,"logs":true}})
 }
 
 pub(super) fn probe(shared: &Shared, index: usize, id: Option<&str>) -> Result<Value, String> {
@@ -509,7 +510,8 @@ pub(super) fn probe(shared: &Shared, index: usize, id: Option<&str>) -> Result<V
     Ok(result)
 }
 
-pub(super) fn get(shared: &Shared, route: &str, details: bool) -> Option<Result<Value, String>> {
+pub(super) fn get(shared: &Shared, route: &str, url: &str) -> Option<Result<Value, String>> {
+    let details = crate::web::query(url, "details").as_deref() == Some("1");
     let mut state = shared.pilot.lock().expect("pilot state");
     if !state.selected.lab() {
         return None;
@@ -517,6 +519,15 @@ pub(super) fn get(shared: &Shared, route: &str, details: bool) -> Option<Result<
     Some((|| {
         if route == "provider" {
             return offline::provider(config(shared)?);
+        }
+        if route == "logs" {
+            let since = crate::web::query(url, "since")
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
+            return Ok(state
+                .process
+                .as_ref()
+                .map_or_else(|| json!({"last":0,"lines":[]}), |p| p.logs(since)));
         }
         if !matches!(
             route,
@@ -547,10 +558,26 @@ pub(super) fn get(shared: &Shared, route: &str, details: bool) -> Option<Result<
                 Ok(status)
             }
             "connections" => lab_process::read(&agent, &process.base, "connections"),
-            "fields" => lab_process::read(&agent, &process.base, "config/fields"),
+            "fields" => {
+                let mut fields = lab_process::read(&agent, &process.base, "config/fields")?;
+                process.plan.rule_fields(&mut fields);
+                let meta = crate::groups::read_meta(Some(config(shared)?));
+                fields["lane_labels"] = json!(meta.labels);
+                fields["group_order"] = json!(meta.order);
+                Ok(fields)
+            }
+            "preview" => {
+                let addr = crate::web::query(url, "addr").ok_or("请输入域名或 IP 地址")?;
+                lab_process::read_request(
+                    agent
+                        .get(&format!("{}/preview", process.base))
+                        .query("addr", &addr),
+                )
+            }
+            "names" => lab_process::read(&agent, &process.base, "names"),
             "nodes" if details => Ok(json!({"nodes":process.plan.nodes,"probed":false})),
             "nodes" => Ok(json!(process.plan.nodes)),
-            _ => Err("当前能力未纳入 TsuLab 试点".into()),
+            _ => Err(format!("TsuLab 没有 {route} 接口")),
         }
     })())
 }
@@ -562,6 +589,17 @@ pub(super) fn post(shared: &Shared, route: &str, body: &Value) -> Result<Value, 
     }
     let mut state = shared.pilot.lock().expect("pilot state");
     match route {
+        "groups/rename" => {
+            let process = state.online().ok_or("TsuLab 未运行")?;
+            let fields = lab_process::read(&lab_process::agent(), &process.base, "config/fields")?;
+            let lanes = fields["lanes"]
+                .as_object()
+                .ok_or("无法读取分流组")?
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>();
+            crate::web::rename_local_group(config(shared)?, body, &lanes)
+        }
         "switch" if body["lane"].is_null() => {
             let name = body["exit"].as_str().ok_or("没有指定 TsuLab 节点")?;
             let mut selection = state.selected.clone();
@@ -571,7 +609,7 @@ pub(super) fn post(shared: &Shared, route: &str, body: &Value) -> Result<Value, 
                     && node["name"] == name
                     && (body["id"].is_null() || node["id"] == body["id"])
             }) {
-                return Err("该节点未纳入 TsuLab 试点".into());
+                return Err("该节点当前不可用".into());
             }
             process.switch(name)?;
             selection.active = process.plan.selection_key(name);
@@ -587,7 +625,8 @@ pub(super) fn post(shared: &Shared, route: &str, body: &Value) -> Result<Value, 
             state.selected = selection;
             Ok(json!({"restart":false}))
         }
-        "subscribe" | "nodes/add" => {
+        "subscribe" | "nodes/add" | "rule" | "entry" | "entry/remove" | "fields" | "field"
+        | "group" | "groups/order" | "switch" => {
             let config = config(shared)?;
             let original = offline::managed_source(config)?;
             let candidate = config.with_extension(format!("tsu-lab.{}.staged", std::process::id()));
@@ -606,8 +645,11 @@ pub(super) fn post(shared: &Shared, route: &str, body: &Value) -> Result<Value, 
                         &candidate,
                         Some(body["url"].as_str().ok_or("缺少订阅地址")?),
                     )?
-                } else {
+                } else if route == "nodes/add" {
                     offline::add_node(&candidate, body["uri"].as_str().ok_or("缺少节点链接")?)?
+                } else {
+                    let plan = state.online().map(|process| &process.plan);
+                    save_settings(config, &candidate, &original, route, body, plan)?
                 };
                 let next = Plan::prepare(
                     &exe(shared),
@@ -616,16 +658,17 @@ pub(super) fn post(shared: &Shared, route: &str, body: &Value) -> Result<Value, 
                 )?;
                 let previous = state.previous();
                 let publish = || {
-                    if !offline::managed_source(config).is_ok_and(|now| now == original)
-                        || offline::publish_nodes(config, &candidate).is_err()
-                    {
-                        return Err("源配置已变化或无法保存，请重试".to_owned());
+                    if offline::managed_source(config)? != original {
+                        return Err("源配置已变化，请重试".to_owned());
                     }
-                    Ok(())
+                    match route {
+                        "subscribe" | "nodes/add" => offline::publish_nodes(config, &candidate),
+                        _ => offline::publish_settings(config, &candidate, &original),
+                    }
                 };
                 if previous.is_none() {
                     publish()?;
-                    return Ok(changed);
+                    return finish_settings(config, route, body, changed);
                 }
                 state.stop()?;
                 let result = next.launch(&exe(shared)).and_then(|mut process| {
@@ -639,7 +682,7 @@ pub(super) fn post(shared: &Shared, route: &str, body: &Value) -> Result<Value, 
                     Ok(process) => {
                         state.process = Some(process);
                         state.error = None;
-                        Ok(changed)
+                        finish_settings(config, route, body, changed)
                     }
                     Err(error) => Err(state.restore(previous, shared, error)),
                 }
@@ -647,8 +690,146 @@ pub(super) fn post(shared: &Shared, route: &str, body: &Value) -> Result<Value, 
             let _ = fs::remove_file(candidate);
             result
         }
-        _ => Err("当前能力未纳入 TsuLab 试点，请切回 Yamabiko 后操作".into()),
+        _ => Err(format!("TsuLab 不支持操作 {route}")),
     }
+}
+
+fn finish_settings(
+    path: &Path,
+    route: &str,
+    body: &Value,
+    changed: Value,
+) -> Result<Value, String> {
+    if route == "groups/order" {
+        let mut meta = crate::groups::read_meta(Some(path));
+        meta.order =
+            serde_json::from_value(body["order"].clone()).map_err(|_| "无效的分流组顺序")?;
+        crate::groups::write_meta(path, &meta)?;
+    }
+    Ok(changed)
+}
+
+fn save_settings(
+    path: &Path,
+    candidate: &Path,
+    original: &str,
+    route: &str,
+    body: &Value,
+    plan: Option<&Plan>,
+) -> Result<Value, String> {
+    let string = |key: &str| body[key].as_str().ok_or_else(|| format!("缺少 {key}"));
+    let proxy = config::is_proxy_config(original);
+    if route == "switch" {
+        let plan = plan
+            .filter(|plan| plan.tun())
+            .ok_or("分流组需要运行 TsuLab TUN")?;
+        let lane = string("lane")?;
+        let node = string("exit")?;
+        if !plan.nodes.iter().any(|entry| {
+            entry["supported"] == true
+                && entry["name"] == node
+                && (body["id"].is_null() || entry["id"] == body["id"])
+        }) {
+            return Err("该节点当前不可用".into());
+        }
+        let mut doc = original
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|_| "无法读取当前 TOML")?;
+        let item = doc
+            .get_mut("lanes")
+            .and_then(toml_edit::Item::as_table_like_mut)
+            .and_then(|lanes| lanes.get_mut(lane))
+            .ok_or("分流组不存在")?;
+        *item = toml_edit::value(node);
+        fs::write(candidate, doc.to_string()).map_err(|_| "无法暂存分流组出口")?;
+        return Ok(json!({"ok":true,"restart":false}));
+    }
+    let edits = match route {
+        "group" => vec![Edit::Set(
+            Field::Group,
+            body["name"]
+                .as_str()
+                .or_else(|| body["id"].as_str())
+                .ok_or("请输入组名")?
+                .trim()
+                .to_owned(),
+        )],
+        "groups/order" => vec![Edit::ReorderGroups(
+            body["order"]
+                .as_array()
+                .ok_or("无效的分流组顺序")?
+                .iter()
+                .map(|id| id.as_str().map(str::to_owned).ok_or("无效的分流组 ID"))
+                .collect::<Result<Vec<_>, _>>()?,
+        )],
+        "rule" => vec![Edit::Set(Field::Rule, string("spec")?.to_owned())],
+        "entry" => vec![Edit::Set(
+            crate::web::entry_field(body)?,
+            string("value")?.to_owned(),
+        )],
+        "entry/remove" => vec![Edit::Remove(
+            crate::web::entry_field(body)?,
+            string("value")?.to_owned(),
+        )],
+        "field" => vec![crate::web::field_edit(body)?],
+        "fields" => body["fields"]
+            .as_array()
+            .filter(|items| (1..=64).contains(&items.len()))
+            .ok_or("无效的配置项数量")?
+            .iter()
+            .map(crate::web::field_edit)
+            .collect::<Result<Vec<_>, _>>()?,
+        _ => unreachable!(),
+    };
+    let labels = crate::groups::read_meta(Some(path)).labels;
+    let mut raw = original.to_owned();
+    let mut result = json!({"ok":true});
+    for edit in edits {
+        if let Edit::Set(Field::Group, id) = &edit {
+            let mut doc = raw
+                .parse::<toml_edit::DocumentMut>()
+                .map_err(|_| "无法读取当前 TOML")?;
+            if doc
+                .get("active")
+                .and_then(toml_edit::Item::as_str)
+                .is_none_or(str::is_empty)
+            {
+                let active = &plan.ok_or("TsuLab 未运行")?.active;
+                doc["active"] = toml_edit::value(active.as_str());
+            }
+            raw = doc.to_string();
+            result["id"] = json!(id);
+        }
+        match &edit {
+            Edit::Set(Field::SocksListen, _) => {}
+            Edit::Set(
+                Field::Direct
+                | Field::Rule
+                | Field::Group
+                | Field::Dns
+                | Field::TunMtu
+                | Field::TunAddr
+                | Field::TunName
+                | Field::Domestic
+                | Field::China
+                | Field::RouteIpv6
+                | Field::NamesEnabled
+                | Field::NamesAuto,
+                _,
+            )
+            | Edit::Remove(Field::Direct | Field::Rule, _)
+            | Edit::ReorderGroups(_)
+                if !proxy => {}
+            _ => return Err("当前 TsuLab 运行模式不支持此配置项".into()),
+        }
+        let (next, note) = config::patch_report(&raw, &edit, true, &labels)?;
+        raw = next;
+        if !note.is_empty() {
+            result["note"] = json!(note);
+        }
+    }
+    fs::write(candidate, raw).map_err(|_| "无法暂存配置变更")?;
+    Ok(result)
 }
 
 pub(super) fn operation<T>(

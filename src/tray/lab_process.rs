@@ -1,8 +1,9 @@
 use crate::lab::{self, Projection, Selection};
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::{
     fs::{self, OpenOptions},
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener},
     os::windows::{
         fs::OpenOptionsExt,
@@ -12,7 +13,10 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     ptr::null,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -334,6 +338,66 @@ pub(super) fn verify_released(exe: &Path) -> Result<(), String> {
 }
 
 impl Plan {
+    pub(super) fn rule_fields(&self, fields: &mut Value) {
+        if !self.tun() {
+            return;
+        }
+        if let Some(route) = self.config.get("route") {
+            for (key, field) in [("rules", "route_rules"), ("direct", "direct")] {
+                if let Some(values) = route.get(key).and_then(toml_edit::Item::as_array) {
+                    fields[field] = json!(
+                        values
+                            .iter()
+                            .filter_map(toml_edit::Value::as_str)
+                            .collect::<Vec<_>>()
+                    );
+                }
+            }
+            let domestic = route.get("domestic").and_then(toml_edit::Item::as_str);
+            fields["china_direct"] = json!(
+                domestic != Some("none")
+                    && route.get("china-direct").and_then(toml_edit::Item::as_bool) != Some(false)
+            );
+            let ipv6 = route.get("ipv6").and_then(toml_edit::Item::as_str);
+            fields["route_ipv6"] = json!(match ipv6 {
+                Some("proxy") => "tunnel",
+                Some("block") => "block",
+                _ => "direct",
+            });
+        }
+        for (key, field) in [("tun", "tun"), ("tun-addr", "tun_addr")] {
+            if let Some(value) = self.config.get(key).and_then(toml_edit::Item::as_str) {
+                fields[field] = json!(value);
+            }
+        }
+        if let Some(value) = self
+            .config
+            .get("tun-mtu")
+            .and_then(toml_edit::Item::as_integer)
+        {
+            fields["tun_mtu"] = json!(value);
+        }
+        if let Some(values) = self.config.get("dns").and_then(toml_edit::Item::as_array) {
+            fields["dns"] = json!(
+                values
+                    .iter()
+                    .filter_map(toml_edit::Value::as_str)
+                    .collect::<Vec<_>>()
+            );
+        }
+        if let Some(names) = self.config.get("names") {
+            fields["names_auto"] = json!(
+                names
+                    .get("auto")
+                    .and_then(toml_edit::Item::as_bool)
+                    .unwrap_or(true)
+            );
+        } else {
+            fields["names_auto"] = json!(true);
+        }
+        fields["supports_lanes"] = json!(true);
+    }
+
     pub(super) fn tun(&self) -> bool {
         self.config["mode"].as_str() == Some("adapter")
     }
@@ -408,6 +472,7 @@ impl Plan {
         let tun = self.tun();
         let job = job()?;
         let base = format!("http://{}", self.address);
+        let logs = Arc::new(Mutex::new(RuntimeLogs::default()));
         with_config(&self.config, |path| {
             let mut command = command(exe);
             command.arg("--config").arg(path).stderr(Stdio::piped());
@@ -450,9 +515,15 @@ impl Plan {
                             && s["exits"].is_array()
                     })
                 {
-                    if let Some(mut pipe) = child.stderr.take() {
+                    logs.lock()
+                        .unwrap()
+                        .push(format!("TsuLab {} 已启动", self.version));
+                    if let Some(pipe) = child.stderr.take() {
+                        let logs = Arc::clone(&logs);
                         thread::spawn(move || {
-                            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+                            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                                logs.lock().unwrap().push(line);
+                            }
                         });
                     }
                     return Ok(child);
@@ -477,6 +548,7 @@ impl Plan {
             exe: exe.to_owned(),
             child,
             base,
+            logs,
             _job: job,
         })
     }
@@ -491,12 +563,29 @@ pub(super) fn agent() -> ureq::Agent {
 }
 
 pub(super) fn read(agent: &ureq::Agent, base: &str, route: &str) -> Result<Value, String> {
-    let response = agent
-        .get(&format!("{base}/{route}"))
-        .call()
-        .map_err(|_| "TsuLab 控制接口不可用")?;
+    read_request(agent.get(&format!("{base}/{route}")))
+}
+
+pub(super) fn read_request(request: ureq::Request) -> Result<Value, String> {
+    let response = request.call().map_err(|_| "TsuLab 控制接口不可用")?;
     serde_json::from_reader(response.into_reader().take(1 << 20))
         .map_err(|_| "TsuLab 控制响应无效".into())
+}
+
+#[derive(Default)]
+struct RuntimeLogs {
+    last: u64,
+    lines: VecDeque<(u64, String)>,
+}
+
+impl RuntimeLogs {
+    fn push(&mut self, line: String) {
+        if self.lines.len() == 400 {
+            self.lines.pop_front();
+        }
+        self.last += 1;
+        self.lines.push_back((self.last, line));
+    }
 }
 
 pub(super) struct Process {
@@ -504,10 +593,22 @@ pub(super) struct Process {
     exe: PathBuf,
     pub(super) child: Child,
     pub(super) base: String,
+    logs: Arc<Mutex<RuntimeLogs>>,
     _job: OwnedHandle,
 }
 
 impl Process {
+    pub(super) fn logs(&self, since: u64) -> Value {
+        let logs = self.logs.lock().unwrap();
+        let lines = logs
+            .lines
+            .iter()
+            .filter(|(id, _)| *id > since)
+            .map(|(_, text)| json!({"text":text}))
+            .collect::<Vec<_>>();
+        json!({"last":logs.last,"lines":lines})
+    }
+
     pub(super) fn online(&self) -> bool {
         !super::child_exited(&self.child, 0) && owns_listener(&self.child, self.plan.address)
     }

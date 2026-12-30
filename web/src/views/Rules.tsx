@@ -138,7 +138,7 @@ interface RemoveTarget {
 }
 
 export function Rules({ locate, onLocated }: { locate: LocateTarget | null; onLocated: () => void }) {
-  const { fields, status, busy, runBusy, refresh, gatewayTools, localConfig } = useStore()
+  const { fields, status, busy, runBusy, refresh, gatewayTools, localConfig, pilot } = useStore()
   const [selected, setSelected] = useState('google')
   const [highlight, setHighlight] = useState<string | null>(null)
   const [pickerFor, setPickerFor] = useState<string | null | false>(false)
@@ -245,6 +245,7 @@ export function Rules({ locate, onLocated }: { locate: LocateTarget | null; onLo
       </div>
     )
 
+  const canEditRoute = !pilot || fields.supports_lanes
   const isDirect = selected === 'direct'
   const isProxy = selected === 'proxy'
   const isLane = lanes.includes(selected)
@@ -450,12 +451,12 @@ export function Rules({ locate, onLocated }: { locate: LocateTarget | null; onLo
               </div>
               <Button type="submit" variant="outline" size="sm">测试</Button>
             </form>
-            {localConfig && !gatewayTools && (
+            {!pilot && localConfig && !gatewayTools && (
               <Button variant="outline" size="sm" disabled={busy || !fields.supports_lanes} onClick={() => void installDefaults()}>
                 添加默认规则源
               </Button>
             )}
-            {localConfig && !gatewayTools && fields.route_rules.some((rule) => rule.startsWith('list,https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/')) && (
+            {!pilot && localConfig && !gatewayTools && fields.route_rules.some((rule) => rule.startsWith('list,https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/')) && (
               <Button variant="outline" size="sm" disabled={busy || !status} onClick={() => void refreshSources()}>
                 刷新规则源
               </Button>
@@ -543,7 +544,7 @@ export function Rules({ locate, onLocated }: { locate: LocateTarget | null; onLo
           <ListHead>
             分流组
             <span className="text-[11.5px] font-normal text-muted-foreground">{lanes.length} 个出口</span>
-            <Button variant="outline" size="sm" className="ml-auto" disabled={busy} onClick={() => setOrderOpen(true)}>
+            <Button variant="outline" size="sm" className="ml-auto" disabled={busy || !canEditRoute} onClick={() => setOrderOpen(true)}>
               <ArrowUpDown className="size-3" /> 调整顺序
             </Button>
           </ListHead>
@@ -713,7 +714,7 @@ export function Rules({ locate, onLocated }: { locate: LocateTarget | null; onLo
             />
           ))}
 
-          {selected !== 'domestic' && <AddRuleForm key={selected} target={selected} onAdded={setHighlight} />}
+          {canEditRoute && selected !== 'domestic' && <AddRuleForm key={selected} target={selected} onAdded={setHighlight} />}
 
           {builtinRules.length > 0 && (
             <>
@@ -740,7 +741,7 @@ export function Rules({ locate, onLocated }: { locate: LocateTarget | null; onLo
             </>
           )}
 
-          {isDirect && (
+          {isDirect && canEditRoute && (
             <>
               <SimpleAddList
                 title="直连网段"
@@ -752,7 +753,7 @@ export function Rules({ locate, onLocated }: { locate: LocateTarget | null; onLo
                 onRemove={(row) => openRemove('direct', row, row, '直连网段')}
                 highlight={highlight}
               />
-              <SimpleAddList
+              {!pilot && <SimpleAddList
                 title="直连应用"
                 rows={fields.apps_direct}
                 placeholder="如 ssh"
@@ -761,7 +762,7 @@ export function Rules({ locate, onLocated }: { locate: LocateTarget | null; onLo
                 onAdd={api.addApp}
                 onRemove={(row) => openRemove('app', row, row, '直连应用')}
                 highlight={highlight}
-              />
+              />}
             </>
           )}
 

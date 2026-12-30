@@ -179,7 +179,6 @@ export function KernelManager({ disabled }: { disabled: boolean }) {
         <div className="min-w-0 flex-1 basis-[180px]">
           <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-medium text-fg-2">
             TsuLab（Rust）
-            <Badge plain variant="muted">实验性</Badge>
             {pilotRuntime?.selected && <Badge plain variant="accent">已选中</Badge>}
             {pilotRuntime?.running && <Badge plain variant="green">运行中 · {pilotRuntime.running_version}</Badge>}
           </div>

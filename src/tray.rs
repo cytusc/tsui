@@ -1136,10 +1136,10 @@ pub(crate) fn pilot_probe(index: usize, id: Option<&str>) -> Result<Value, Strin
     pilot::probe(SHARED.get().ok_or("TsuLab 未运行")?, index, id)
 }
 
-pub(crate) fn pilot_get(route: &str, details: bool) -> Option<Result<Value, String>> {
+pub(crate) fn pilot_get(route: &str, url: &str) -> Option<Result<Value, String>> {
     SHARED
         .get()
-        .and_then(|shared| pilot::get(shared, route, details))
+        .and_then(|shared| pilot::get(shared, route, url))
 }
 
 pub(crate) fn pilot_post(route: &str, body: &Value) -> Option<Result<Value, String>> {

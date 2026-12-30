@@ -53,6 +53,7 @@ export interface Status {
   version?: string
   runtime?: string
   kernel?: "tsu-lab"
+  tun?: boolean
   offline?: boolean
   error?: string
   setup_required?: boolean

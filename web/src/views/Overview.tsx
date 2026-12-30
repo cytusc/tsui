@@ -2,14 +2,14 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Activity, ArrowDownUp, Gauge, Network, Route as RouteIcon, Satellite } from 'lucide-react'
 import { NodePicker, PreviewDialog, Rtt } from '@/components/dialogs'
 import { Dot, PageHead, PillSelect } from '@/components/chrome'
-import { TrafficChart } from '@/components/traffic-chart'
+import { TrafficCard } from '@/components/traffic-card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ListCard, ListFoot, ListHead, SectionLabel } from '@/components/ui/card'
 import { Segmented } from '@/components/ui/segmented'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
-import { api, bytes, bytesShort, notify, useStore } from '@/lib/store'
+import { api, bytesShort, notify, useStore } from '@/lib/store'
 import { sortLanesByGroupOrder } from '@/lib/group-order'
 import { STRATEGY_DESC, STRATEGY_LABEL } from '@/lib/strategy'
 import { cn } from '@/lib/utils'
@@ -41,7 +41,7 @@ function Stat({ icon, label, value, hint }: { icon: ReactNode; label: ReactNode;
 }
 
 export function Overview({ onLocateRule }: { onLocateRule: (target?: LocateTarget) => void }) {
-  const { status, fields, nodes, busy, runBusy, refresh, savedEdits, acceptSavedEdits, restartNeedsAdmin, rates, rateHistory, lastUpdated, nodesProbing, probeNodes, gatewayMode, gatewayTools, events, logs, errors } = useStore()
+  const { status, fields, nodes, busy, runBusy, refresh, savedEdits, acceptSavedEdits, restartNeedsAdmin, lastUpdated, nodesProbing, probeNodes, gatewayMode, gatewayTools, events, logs, errors } = useStore()
   const { pilot } = useStore()
   const [picker, setPicker] = useState<string | null | false>(false)
   const [preview, setPreview] = useState(false)
@@ -117,13 +117,17 @@ export function Overview({ onLocateRule }: { onLocateRule: (target?: LocateTarge
     }
   }
 
-  const peakDown = rateHistory.length ? Math.max(...rateHistory.map((r) => r.down)) : 0
   const rtt = status?.stats.rtt_ms ?? null
 
   if (pilot) return (
     <div className="animate-page-in mx-auto flex w-full max-w-[1160px] flex-col gap-3">
       <PageHead hint={status ? `TsuLab · ${status.version ?? '—'} · ${fields?.socks_listen ?? '回环代理'}` : 'TsuLab · 离线'}
-        actions={<Button size="sm" disabled={busy || !status} onClick={() => setPicker(null)}>选择节点</Button>} />
+        actions={<>
+          <Button variant="outline" size="sm" disabled={nodesProbing || !status} onClick={() => void probeNodes()}>
+            <Satellite className="size-3.5" /> {nodesProbing ? '探测中…' : '探测节点'}
+          </Button>
+          <Button size="sm" disabled={busy || !status} onClick={() => setPicker(null)}>选择节点</Button>
+        </>} />
       <ListCard>
         <div className="grid grid-cols-2 gap-px bg-line-2 md:grid-cols-4">
           <Stat icon={<Network size={14} />} label="当前出口" value={status?.active || '—'} />
@@ -293,25 +297,7 @@ export function Overview({ onLocateRule }: { onLocateRule: (target?: LocateTarge
             </ListFoot>
           </ListCard>
 
-      <ListCard>
-            <ListHead>
-              实时流量
-              <span className="ml-auto flex items-center gap-1.5 font-normal">
-                <Badge plain className="bg-primary-soft font-mono text-primary">↓ {bytes(rates.down)}/s</Badge>
-                <Badge plain className="bg-green-soft font-mono text-green">↑ {bytes(rates.up)}/s</Badge>
-              </span>
-            </ListHead>
-            <div className="relative px-2.5 pb-1 pt-2.5">
-              <TrafficChart data={rateHistory} height={132} />
-              {!rateHistory.length && (
-                <span className="absolute inset-0 grid place-items-center pb-2 text-xs text-muted-foreground">{status ? '正在采集流量…' : '等待内核在线'}</span>
-              )}
-            </div>
-            <div className="flex items-center justify-between px-3.5 pb-2.5 pt-1 text-[11.5px] text-muted-foreground">
-              <span>{rateHistory.length > 0 ? `近 ${rateHistory.length} 次采样` : '等待采样'}</span>
-              <span className="font-mono">峰值 ↓ <span className="text-fg-2">{bytesShort(peakDown)}/s</span></span>
-            </div>
-          </ListCard>
+      <TrafficCard />
 
       <ListCard>
         <ListHead>

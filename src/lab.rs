@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, net::SocketAddr};
 use toml_edit::{Array, DocumentMut, Item, value};
 
 pub const ID: &str = "tsu-lab";
-pub const LABEL: &str = "TsuLab（Rust · 实验性）";
+pub const LABEL: &str = "TsuLab（Rust）";
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -91,7 +91,10 @@ pub fn tun_policy_issues(input: &DocumentMut) -> Vec<String> {
                     .is_some_and(|a| a.iter().all(|v| v.as_str().is_some())),
                 ("route", "refresh") => true,
                 ("route", "ipv6") => {
-                    matches!(item.as_str(), Some("" | "direct" | "block" | "proxy"))
+                    matches!(
+                        item.as_str(),
+                        Some("" | "direct" | "block" | "proxy" | "tunnel")
+                    )
                 }
                 ("route", "domestic") => matches!(item.as_str(), Some("" | "cn" | "none")),
                 ("route", "china-direct") => item.as_bool() == Some(false),
@@ -210,6 +213,13 @@ pub fn project_with(
             if let Some(item) = input.get(key) {
                 config[key] = item.clone();
             }
+        }
+        if let Some(ipv6) = config
+            .get_mut("route")
+            .and_then(|route| route.get_mut("ipv6"))
+            && ipv6.as_str() == Some("tunnel")
+        {
+            *ipv6 = value("proxy");
         }
     }
     config["socks-listen"] = value(listen.to_string());
@@ -608,7 +618,7 @@ mod tests {
 
     #[test]
     fn managed_tun_policy() {
-        let raw = "mode='adapter'\nnodes=['tsubasa://fixture@127.0.0.1:443#A']\n[route]\ndirect=['10.0.0.0/8']\nrules=['suffix,lan,direct']\n[lanes]\nlan='A'";
+        let raw = "mode='adapter'\nnodes=['tsubasa://fixture@127.0.0.1:443#A']\n[route]\nipv6='tunnel'\ndirect=['10.0.0.0/8']\nrules=['suffix,lan,direct']\n[lanes]\nlan='A'";
         let control = "127.0.0.1:19361".parse().unwrap();
         let projected = project(raw, control, "A").unwrap();
         assert_eq!(
@@ -620,6 +630,7 @@ mod tests {
             Some("suffix,lan,direct")
         );
         assert_eq!(projected.config["lanes"]["lan"].as_str(), Some("A"));
+        assert_eq!(projected.config["route"]["ipv6"].as_str(), Some("proxy"));
         assert!(
             project(&format!("gateway='10.0.0.1'\n{raw}"), control, "A")
                 .err()
@@ -746,7 +757,7 @@ nodes = ["tsubasa://127.0.0.1:22880#pilot", "tsubasa://127.0.0.1:22881?transport
         assert_eq!(tun.config["managed-adapter"].as_bool(), Some(true));
         assert_eq!(tun.config["active"].as_str(), Some("pilot"));
         assert!(project(&raw.replace("proxy", "bogus"), port, "pilot").is_err());
-        assert_eq!(LABEL, "TsuLab（Rust · 实验性）");
+        assert_eq!(LABEL, "TsuLab（Rust）");
     }
 
     #[test]

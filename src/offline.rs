@@ -82,9 +82,9 @@ fn read_doc(path: &Path) -> Result<DocumentMut, String> {
 }
 
 #[cfg(windows)]
-fn project_proxy(main: &mut DocumentMut) -> Result<(), String> {
+fn project_proxy(main: &mut DocumentMut, rust_selected: bool) -> Result<(), String> {
     let nodes = strings(main.get("nodes"));
-    if nodes.is_empty() {
+    if nodes.is_empty() && !rust_selected {
         if !extras(main, "generated").is_empty() {
             return Err("刷新后没有可用的 Go 出口".into());
         }
@@ -136,28 +136,36 @@ fn project_proxy(main: &mut DocumentMut) -> Result<(), String> {
         names.push(name);
         compatible.push(uri.clone());
     }
-    if exits.is_empty() {
+    if exits.is_empty() && !rust_selected {
         return Err("没有与 Go 代理模式全局参数兼容的出口".into());
     }
-    main["password"] = value(password);
-    main.remove("server");
-    main.remove("nodes");
-    main["exits"] = array_of(&exits);
-    if !names.contains(&get_str(main, "active").unwrap_or_default()) {
-        main["active"] = value(names[0].clone());
+    if !exits.is_empty() {
+        main["password"] = value(password);
+        main.remove("server");
+        main["exits"] = array_of(&exits);
+        if !names.contains(&get_str(main, "active").unwrap_or_default()) {
+            main["active"] = value(names[0].clone());
+        }
     }
+    main.remove("nodes");
     let subscription = main.remove("subscription");
     let extra = table(main, "tsui-extra")?;
     if let Some(sub) = subscription {
         extra["subscription"] = sub;
     }
-    extra["compatible"] = array_of(&compatible);
+    if !exits.is_empty() {
+        extra["compatible"] = array_of(&compatible);
+        extra["generated"] = array_of(&exits);
+    }
     extra["source"] = array_of(&nodes);
-    extra["generated"] = array_of(&exits);
     Ok(())
 }
 
 fn write_doc(path: &Path, doc: &DocumentMut) -> Result<(), String> {
+    write_projected_doc(path, doc, false)
+}
+
+fn write_projected_doc(path: &Path, doc: &DocumentMut, _rust_selected: bool) -> Result<(), String> {
     #[cfg(windows)]
     if path.extension().is_some_and(|e| e == "toml")
         && (doc.contains_key("tsui-extra")
@@ -165,7 +173,7 @@ fn write_doc(path: &Path, doc: &DocumentMut) -> Result<(), String> {
     {
         let mut main = doc.clone();
         if crate::config::is_proxy_config(&main.to_string()) {
-            project_proxy(&mut main)?;
+            project_proxy(&mut main, _rust_selected)?;
         }
         let extra = table(&mut main, "tsui-extra")?;
         if !extra.contains_key("salt") {
@@ -202,7 +210,34 @@ pub(crate) fn managed_source(path: &Path) -> Result<String, String> {
 
 #[cfg(windows)]
 pub(crate) fn publish_nodes(path: &Path, staged: &Path) -> Result<(), String> {
-    write_doc(path, &read_doc(staged)?)
+    write_projected_doc(path, &read_doc(staged)?, true)
+}
+
+#[cfg(windows)]
+pub(crate) fn publish_settings(path: &Path, staged: &Path, original: &str) -> Result<(), String> {
+    let before = original
+        .parse::<DocumentMut>()
+        .map_err(|_| "无法读取原配置")?;
+    let after = read_doc(staged)?;
+    let raw = fs::read_to_string(path).map_err(|_| "无法读取源配置")?;
+    let mut source = raw
+        .trim_start_matches('\u{feff}')
+        .parse::<DocumentMut>()
+        .map_err(|_| "无法读取源配置")?;
+    for (key, value) in after.iter() {
+        if before
+            .get(key)
+            .is_none_or(|previous| previous.to_string() != value.to_string())
+        {
+            source[key] = value.clone();
+        }
+    }
+    for (key, _) in before.iter() {
+        if !after.contains_key(key) {
+            source.remove(key);
+        }
+    }
+    write_raw(path, &source)
 }
 
 fn write_raw(path: &Path, doc: &DocumentMut) -> Result<(), String> {
@@ -963,6 +998,33 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir.join("yamabiko.toml")
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rust_proxy_publishes_settings_and_nodes_without_go_exits() {
+        let path = temp_config("rust-proxy");
+        let original =
+            "mode='proxy'\nsocks-listen='127.0.0.1:19360'\nnodes=['socks5://127.0.0.1:19002#A']\n";
+        fs::write(&path, original).unwrap();
+        let staged = path.with_extension("staged");
+        let before = managed_source(&path).unwrap();
+        fs::write(&staged, before.replace("19360", "19361")).unwrap();
+        publish_settings(&path, &staged, &before).unwrap();
+        let after = read_doc(&path).unwrap();
+        assert_eq!(
+            get_str(&after, "socks-listen").as_deref(),
+            Some("127.0.0.1:19361")
+        );
+        assert_eq!(strings(after.get("nodes")), ["socks5://127.0.0.1:19002#A"]);
+        assert!(!path.with_extension("tsui-nodes.toml").exists());
+
+        publish_nodes(&path, &staged).unwrap();
+        assert!(path.with_extension("tsui-nodes.toml").is_file());
+        let saved = read_doc(&path).unwrap();
+        assert_eq!(strings(saved.get("nodes")), ["socks5://127.0.0.1:19002#A"]);
+        assert!(strings(saved.get("exits")).is_empty());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[cfg(windows)]

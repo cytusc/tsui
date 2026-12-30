@@ -587,15 +587,11 @@ export function Settings({ gatewayMode, draft, setDraft }: {
     }
   }, [gatewayMode, gatewayTools, status?.runtime, setDns, setDnsBusy])
 
-  if (pilot || !fields)
+  if (!fields)
     return (
       <div className="animate-page-in mx-auto flex w-full max-w-[860px] flex-col gap-3">
         <KernelManager disabled={busy || Object.keys(draft).length > 0} />
-        {pilot ? (
-          <p className="rounded-xl border border-line bg-card px-3.5 py-2.5 text-xs text-muted-foreground">
-            TsuLab 使用回环 HTTP CONNECT 和 SOCKS5。UDP 目标、TUN、DNS 设置、分流、网关、系统代理和高级参数未纳入试点。
-          </p>
-        ) : errors.fields ? (
+        {errors.fields ? (
           <div className="flex items-center justify-between gap-3 rounded-xl border border-line bg-amber-soft px-3.5 py-2.5 text-xs text-amber">
             <span>配置读取失败：{errors.fields}</span>
             <Button size="sm" variant="secondary" onClick={() => void refresh(['fields'])}>重试</Button>
@@ -791,6 +787,26 @@ export function Settings({ gatewayMode, draft, setDraft }: {
       </div>
 
       <KernelManager disabled={busy || stagedFields.length > 0} />
+      {pilot ? (
+        <ListCard>
+          <ListHead>{status?.tun ? 'TsuLab TUN 配置' : 'TsuLab 代理配置'}</ListHead>
+          {ADV_SECTIONS.flatMap((section) => section.items).filter((item) =>
+            item.field === 'socks_listen' || (status?.tun && ['tun_addr', 'route_ipv6', 'names_enabled', 'names_auto'].includes(item.field))
+          ).map(renderAdvItem)}
+          {status?.tun && (
+            <>
+              <SettingRow label="TUN MTU">
+                <span className="font-mono text-xs">{String(advValue('tun_mtu') ?? '—')}</span>
+                <Button size="sm" variant="outline" onClick={() => openEdit('tun_mtu', 'TUN MTU', '576–9000')}>修改</Button>
+              </SettingRow>
+              <SettingRow label="内核 DNS" hint="逗号分隔 IPv4；输入 - 清空">
+                <span className="font-mono text-xs">{(draft.dns ?? fields.dns.join(', ')) || '自动'}</span>
+                <Button size="sm" variant="outline" onClick={() => openEdit('dns', '内核 DNS', '逗号分隔 IPv4，- 清空')}>修改</Button>
+              </SettingRow>
+            </>
+          )}
+        </ListCard>
+      ) : <>
       <ListCard>
             <ListHead>
               基础配置 · 内核与网络
@@ -998,6 +1014,8 @@ export function Settings({ gatewayMode, draft, setDraft }: {
           </div>
         )}
       </ListCard>
+
+      </>}
 
       <Dialog open={edit != null} onOpenChange={(v) => { if (!v && !busy) setEdit(null) }}>
         <DialogContent>

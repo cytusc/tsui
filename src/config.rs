@@ -523,7 +523,7 @@ pub fn patch(raw: &str, edit: &Edit) -> Result<String, String> {
     patch_report(raw, edit, true, &BTreeMap::new()).map(|v| v.0)
 }
 
-fn patch_report(
+pub(crate) fn patch_report(
     raw: &str,
     edit: &Edit,
     modern_domestic: bool,

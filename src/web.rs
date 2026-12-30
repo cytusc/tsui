@@ -402,7 +402,7 @@ fn send(request: Request, status: u16, mime: &str, data: Vec<u8>) {
     );
 }
 
-fn query(url: &str, key: &str) -> Option<String> {
+pub(crate) fn query(url: &str, key: &str) -> Option<String> {
     let (_, query) = url.split_once('?')?;
     query.split('&').find_map(|pair| {
         let (k, v) = pair.split_once('=')?;
@@ -729,8 +729,7 @@ fn get(
                 | "logs"
                 | "names"
         )
-        && let Some(result) =
-            crate::tray::pilot_get(route, query(url, "details").as_deref() == Some("1"))
+        && let Some(result) = crate::tray::pilot_get(route, url)
     {
         return result;
     }
@@ -940,7 +939,7 @@ pub(crate) fn switch_idle() -> Result<(), String> {
     Ok(())
 }
 
-fn field_edit(body: &Value) -> Result<Edit, String> {
+pub(crate) fn field_edit(body: &Value) -> Result<Edit, String> {
     let field = field(text(body, "field")?).ok_or("不可编辑的配置项")?;
     let value = match &body["value"] {
         Value::Bool(value) => value.to_string(),
@@ -1073,6 +1072,10 @@ fn create_group(body: &Value, agent: &ureq::Agent, base: &str, local: Option<&Pa
 
 fn rename_group(body: &Value, agent: &ureq::Agent, base: &str, local: Option<&Path>) -> ResultJson {
     let path = local.ok_or("当前面板未连接本地配置，无法保存分流组名称")?;
+    rename_local_group(path, body, &lane_names(agent, base, local)?)
+}
+
+pub(crate) fn rename_local_group(path: &Path, body: &Value, lanes: &[String]) -> ResultJson {
     let id = text(body, "id")?.trim();
     if id.is_empty() {
         return Err("缺少分流组".into());
@@ -1086,12 +1089,11 @@ fn rename_group(body: &Value, agent: &ureq::Agent, base: &str, local: Option<&Pa
         return Err("内置分流组不能重命名".into());
     }
     let name = display_name(text(body, "name")?)?;
-    let lanes = lane_names(agent, base, local)?;
     if !lanes.iter().any(|lane| lane == id) {
         return Err("分流组不存在，请刷新重试".into());
     }
     let mut meta = crate::groups::read_meta(Some(path));
-    check_group_name_free(&name, Some(id), &lanes, &meta)?;
+    check_group_name_free(&name, Some(id), lanes, &meta)?;
     if name == id {
         meta.labels.remove(id);
     } else {
@@ -1257,7 +1259,7 @@ fn post(
     finish_config_save(result, local, route != "reload")
 }
 
-fn entry_field(body: &Value) -> Result<Field, String> {
+pub(crate) fn entry_field(body: &Value) -> Result<Field, String> {
     match text(body, "kind")? {
         "direct" => Ok(Field::Direct),
         "app" => Ok(Field::App),
