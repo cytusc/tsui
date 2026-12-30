@@ -427,7 +427,7 @@ pub(super) fn tun_entry(shared: &Shared) -> Result<(), String> {
         issues.push("当前内核与配置文件模式不一致，保持现状".into());
     }
     if let Err(error) = lab::catalog(&doc, |entries| lab_process::inspect(&exe, entries))
-        .and_then(|catalog| catalog.tun_node(&doc, active))
+        .and_then(|catalog| catalog.active(&doc, active).map(|_| ()))
     {
         issues.push(error);
     }

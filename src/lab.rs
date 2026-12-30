@@ -269,19 +269,6 @@ impl Catalog<'_> {
                 .ok_or_else(|| "TsuLab 当前节点已不可用，请重新选择节点".into())
         }
     }
-
-    pub fn tun_node(&self, input: &DocumentMut, active: &str) -> Result<(), String> {
-        let active = self.active(input, active)?;
-        if self
-            .nodes
-            .iter()
-            .any(|node| node["name"] == active && node["supported"] == true && node["udp"] == true)
-        {
-            Ok(())
-        } else {
-            Err("当前节点不支持 UDP 目标，无法启动 TsuLab TUN".into())
-        }
-    }
 }
 
 pub fn catalog(
@@ -686,7 +673,6 @@ active = "plain"
         assert_eq!(catalog.active(&doc, "").unwrap(), "plain");
         assert_eq!(catalog.nodes[0]["supported"], true);
         assert_eq!(catalog.nodes[0]["udp"], true);
-        assert!(catalog.tun_node(&doc, "").is_ok());
     }
 
     #[test]

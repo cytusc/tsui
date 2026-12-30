@@ -527,7 +527,7 @@ impl Plan {
                     && owns_listener(&child, self.proxy_address)
                     && read(&agent, &base, "status").is_ok_and(|s| {
                         s["version"] == expected
-                            && (!tun || (s["tun"] == true && s["udp_targets"] == true))
+                            && (!tun || s["tun"] == true)
                             && s["active"] == self.active
                             && s["exits"].is_array()
                     })
@@ -595,6 +595,23 @@ pub(super) fn read_request(request: ureq::Request) -> Result<Value, String> {
     let response = request.call().map_err(|_| "TsuLab 控制接口不可用")?;
     serde_json::from_reader(response.into_reader().take(1 << 20))
         .map_err(|_| "TsuLab 控制响应无效".into())
+}
+
+fn switch_failure(error: ureq::Error, target: &str) -> String {
+    match error {
+        ureq::Error::Status(code, response) => {
+            let mut body = Vec::new();
+            let _ = response.into_reader().take(1 << 16).read_to_end(&mut body);
+            let body = String::from_utf8_lossy(&body);
+            let body = body.trim();
+            if body.is_empty() {
+                format!("TsuLab 拒绝切换{target}（HTTP {code}）")
+            } else {
+                format!("TsuLab 拒绝切换{target}（HTTP {code}）：{body}")
+            }
+        }
+        ureq::Error::Transport(error) => format!("TsuLab 控制接口不可用：{error}"),
+    }
 }
 
 #[derive(Default)]
@@ -676,7 +693,7 @@ impl Process {
         agent
             .post(&format!("{}/switch?{query}", self.base))
             .send_bytes(&[])
-            .map_err(|_| "TsuLab 未接受所选节点")?;
+            .map_err(|error| switch_failure(error, "节点"))?;
         if read(&agent, &self.base, "status")?["active"] != name {
             return Err("无法确认 TsuLab 节点选择".into());
         }
@@ -695,7 +712,7 @@ impl Process {
         agent
             .post(&format!("{}/switch?{query}", self.base))
             .send_bytes(&[])
-            .map_err(|_| "TsuLab 未接受分流组出口")?;
+            .map_err(|error| switch_failure(error, "分流组出口"))?;
         let status = read(&agent, &self.base, "status")?;
         let confirmed = status["lanes"].as_array().is_some_and(|lanes| {
             lanes
