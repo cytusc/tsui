@@ -795,13 +795,19 @@ export function Settings({ gatewayMode, draft, setDraft }: {
           ).map(renderAdvItem)}
           {status?.tun && (
             <>
-              <SettingRow label="TUN MTU">
-                <span className="font-mono text-xs">{String(advValue('tun_mtu') ?? '—')}</span>
-                <Button size="sm" variant="outline" onClick={() => openEdit('tun_mtu', 'TUN MTU', '576–9000')}>修改</Button>
+              <SettingRow label="TUN MTU" hint="TUN 网卡 MTU，范围 576–9000">
+                <span className="font-mono text-xs text-fg-2">{String(advValue('tun_mtu') ?? '—')}</span>
+                <Button size="sm" variant="outline" onClick={() => openEdit('tun_mtu', 'TUN MTU', '576–9000')}>
+                  <Pencil className="size-3" /> 修改
+                </Button>
               </SettingRow>
               <SettingRow label="内核 DNS" hint="逗号分隔 IPv4；输入 - 清空">
-                <span className="font-mono text-xs">{(draft.dns ?? fields.dns.join(', ')) || '自动'}</span>
-                <Button size="sm" variant="outline" onClick={() => openEdit('dns', '内核 DNS', '逗号分隔 IPv4，- 清空')}>修改</Button>
+                <span className={cn('max-w-[210px] truncate font-mono text-xs', (draft.dns ?? savedEdits.dns ?? fields.dns.join(', ')) ? 'text-fg-2' : 'text-faint')}>
+                  {(draft.dns ?? savedEdits.dns ?? fields.dns.join(', ')) || '自动'}
+                </span>
+                <Button size="sm" variant="outline" onClick={() => openEdit('dns', '内核 DNS', '逗号分隔 IPv4，- 清空')}>
+                  <Pencil className="size-3" /> 修改
+                </Button>
               </SettingRow>
             </>
           )}
@@ -860,32 +866,6 @@ export function Settings({ gatewayMode, draft, setDraft }: {
               </SettingRow>
             </ListCard>
           )}
-        <ListCard>
-        <ListHead>
-          常规
-          <span className="ml-auto text-[11.5px] font-normal text-muted-foreground">仅本次会话生效</span>
-        </ListHead>
-            <div className="px-3.5 py-3">
-              <div className="mb-2 flex items-center justify-between text-[12.5px]">
-                <span className="font-medium text-fg-2">刷新间隔</span>
-                <span className="font-mono text-xs text-primary">{intervalSec} s</span>
-              </div>
-              <input
-                type="range"
-                aria-label="刷新间隔"
-                min={1}
-                max={10}
-                step={1}
-                value={intervalSec}
-                onChange={(e) => setIntervalSec(Number(e.target.value))}
-                className="h-1.5 w-full cursor-pointer accent-[var(--accent)]"
-              />
-              <div className="mt-1 flex justify-between font-mono text-[10.5px] text-faint">
-                <span>1s</span><span>10s</span>
-              </div>
-              <p className="mt-1.5 text-[11.5px] text-muted-foreground">连接页每秒刷新，页面隐藏时暂停</p>
-            </div>
-          </ListCard>
 
           {gatewayMode && gatewayTools && (
             <ListCard>
@@ -1016,6 +996,33 @@ export function Settings({ gatewayMode, draft, setDraft }: {
       </ListCard>
 
       </>}
+
+      <ListCard>
+        <ListHead>
+          常规
+          <span className="ml-auto text-[11.5px] font-normal text-muted-foreground">仅本次会话生效</span>
+        </ListHead>
+        <div className="px-3.5 py-3">
+          <div className="mb-2 flex items-center justify-between text-[12.5px]">
+            <span className="font-medium text-fg-2">刷新间隔</span>
+            <span className="font-mono text-xs text-primary">{intervalSec} s</span>
+          </div>
+          <input
+            type="range"
+            aria-label="刷新间隔"
+            min={1}
+            max={10}
+            step={1}
+            value={intervalSec}
+            onChange={(e) => setIntervalSec(Number(e.target.value))}
+            className="h-1.5 w-full cursor-pointer accent-[var(--accent)]"
+          />
+          <div className="mt-1 flex justify-between font-mono text-[10.5px] text-faint">
+            <span>1s</span><span>10s</span>
+          </div>
+          <p className="mt-1.5 text-[11.5px] text-muted-foreground">连接页每秒刷新，页面隐藏时暂停</p>
+        </div>
+      </ListCard>
 
       <Dialog open={edit != null} onOpenChange={(v) => { if (!v && !busy) setEdit(null) }}>
         <DialogContent>

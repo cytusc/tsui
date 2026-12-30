@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Check, Copy, RefreshCw, Route as RouteIcon, Search, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown, Check, Copy, RefreshCw, Route as RouteIcon, Search, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -141,7 +141,47 @@ export function NodeLatencyCells({ node, className }: { node: api.NodeInfo; clas
   )
 }
 
+export function SortHeader({
+  label,
+  active,
+  dir,
+  onClick,
+  className,
+}: {
+  label: string
+  active: boolean
+  dir: 'asc' | 'desc' | null
+  onClick: () => void
+  className?: string
+}) {
+  const next = dir === 'asc' ? '降序' : '升序'
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={`按 ${label}${label === '节点' ? '名称' : '延迟'}${next}排列`}
+      className={cn(
+        'inline-flex items-center gap-1 whitespace-nowrap text-[10.5px] font-medium tracking-[.04em] transition-colors hover:text-foreground',
+        active ? 'text-foreground' : 'text-faint',
+        className,
+      )}
+    >
+      {label}
+      {active && dir === 'asc' ? (
+        <ArrowUp className="size-3" />
+      ) : active && dir === 'desc' ? (
+        <ArrowDown className="size-3" />
+      ) : (
+        <ArrowUpDown className="size-3 opacity-40" />
+      )}
+    </button>
+  )
+}
+
 /* ── 出口节点选择 ─────────────────────────────────────────────────────── */
+
+type PickerSortKey = 'name' | 'ping' | 'urltest'
+type PickerSortState = { key: PickerSortKey; dir: 'asc' | 'desc' } | null
 
 export function NodePicker({
   open,
@@ -159,6 +199,7 @@ export function NodePicker({
   const { nodes, nodesProbing, nodesProbed, probingNode, probeNodes, probeNode, runBusy, busy, fields, status, gatewayTools, online, pilot } = useStore()
   const [query, setQuery] = useState('')
   const [region, setRegion] = useState('all')
+  const [sort, setSort] = useState<PickerSortState>(null)
   const [switching, setSwitching] = useState<string | null>(null)
   const [savingStrategy, setSavingStrategy] = useState(false)
 
@@ -166,9 +207,14 @@ export function NodePicker({
     if (open) {
       setQuery('')
       setRegion('all')
+      setSort(null)
       setSwitching(null)
     }
   }, [open])
+
+  const toggleSort = (key: PickerSortKey) => {
+    setSort((cur) => (cur?.key === key ? { key, dir: cur.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' }))
+  }
 
   const runtimeExits = status?.exits ? new Set(status.exits) : null
   const current = lane
@@ -190,15 +236,33 @@ export function NodePicker({
     const filtered = nodes.filter(
       (n) =>
         (region === 'all' || regionOf(n.name) === region) &&
-        (!q || `${n.name} ${n.transport}`.toLowerCase().includes(q)),
+        (!q || `${n.name} ${n.protocol ?? ''} ${n.transport}`.toLowerCase().includes(q)),
     )
+    if (sort?.key === 'name') {
+      const direction = sort.dir === 'asc' ? 1 : -1
+      return [...filtered].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN') * direction)
+    }
+    if (sort) {
+      const direction = sort.dir === 'asc' ? 1 : -1
+      const metricOf = (node: api.NodeInfo) => {
+        const metric = sort.key === 'ping' ? node.ping : node.urltest
+        return metric?.ok && metric.ms != null ? metric.ms : null
+      }
+      return [...filtered].sort((a, b) => {
+        const av = metricOf(a)
+        const bv = metricOf(b)
+        if (av == null) return bv == null ? a.name.localeCompare(b.name, 'zh-CN') : 1
+        if (bv == null) return -1
+        return (av - bv) * direction || a.name.localeCompare(b.name, 'zh-CN')
+      })
+    }
     return [...filtered].sort((a, b) => {
       const ua = nodeUsable(a)
       const ub = nodeUsable(b)
       if (ua !== ub) return ua ? -1 : 1
       return (nodeLatencyMs(a) ?? 9999) - (nodeLatencyMs(b) ?? 9999)
     })
-  }, [nodes, query, region])
+  }, [nodes, query, region, sort])
 
   const changeStrategy = async (next: Strategy) => {
     if (!lane || next === strategy || savingStrategy) return
@@ -239,7 +303,7 @@ export function NodePicker({
       <DialogContent className="w-[min(780px,calc(100vw-32px))]">
         <DialogHeader>
           <DialogTitle>{pilot ? 'TsuLab · 选择节点' : lane ? `${laneName} · 选择出口` : '漏网之鱼 · 选择默认出口'}</DialogTitle>
-          <DialogDescription>当前 {current ?? '—'} · {pilot ? '兼容节点可直接切换；延迟取自后台最近一次静默探测（Ping 为 ICMP，URLTest 为经节点访问 gstatic 204），切换不会触发测试。' : '点击节点立即切换；延迟标「测」为最近一次节点探测值。'}</DialogDescription>
+          <DialogDescription>当前 {current ?? '—'} · {pilot ? '延迟取自后台静默探测，切换不触发测速。' : '点击节点立即切换；延迟标「测」为最近一次节点探测值。'}</DialogDescription>
         </DialogHeader>
         <DialogBody>
           {lane && gatewayTools && (
@@ -310,6 +374,36 @@ export function NodePicker({
             </div>
           )}
 
+          {pilot && sorted.length > 0 && (
+            <div className="mb-1 hidden grid-cols-[minmax(0,1fr)_96px_168px_32px] items-center gap-2 border-b border-line-2 px-2 pb-1.5 text-[10.5px] font-medium tracking-[.04em] text-faint sm:grid">
+              <SortHeader
+                label="节点"
+                active={sort?.key === 'name'}
+                dir={sort?.key === 'name' ? sort.dir : null}
+                onClick={() => toggleSort('name')}
+                className="justify-self-start"
+              />
+              <span className="text-center">协议</span>
+              <span className="grid grid-cols-[68px_92px] items-center gap-2">
+                <SortHeader
+                  label="Ping"
+                  active={sort?.key === 'ping'}
+                  dir={sort?.key === 'ping' ? sort.dir : null}
+                  onClick={() => toggleSort('ping')}
+                  className="justify-self-start"
+                />
+                <SortHeader
+                  label="URLTest"
+                  active={sort?.key === 'urltest'}
+                  dir={sort?.key === 'urltest' ? sort.dir : null}
+                  onClick={() => toggleSort('urltest')}
+                  className="justify-self-start"
+                />
+              </span>
+              <span className="text-center">测试</span>
+            </div>
+          )}
+
           <div className="-mx-1 max-h-[min(50vh,420px)] overflow-y-auto px-0.5">
             {nodesProbing && nodes.length === 0 && <p className="py-8 text-center text-xs text-muted-foreground">正在探测全部节点…</p>}
             {!nodesProbing && sorted.length === 0 && <p className="py-8 text-center text-xs text-muted-foreground">没有匹配的节点</p>}
@@ -343,13 +437,13 @@ export function NodePicker({
                 <span className="whitespace-nowrap text-[11px] text-amber">重启后可用</span>
               ) : null
               return (
-                <div key={n.name} className="flex items-center gap-1">
+                <div key={n.name} className={cn('flex items-center', pilot ? 'gap-1' : 'gap-0')}>
                   <button
                     type="button"
                     disabled={disabled}
                     onClick={() => void doSwitch(n.name)}
                     className={cn(
-                      'grid min-h-10 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_168px] items-center gap-2 rounded-lg px-2 py-1 text-left text-[12.5px] transition-colors sm:grid-cols-[minmax(0,1fr)_70px_168px]',
+                      'grid min-h-10 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_168px] items-center gap-2 rounded-lg px-2 py-1 text-left text-[12.5px] transition-colors sm:grid-cols-[minmax(0,1fr)_96px_168px]',
                       usable && !disabled ? 'hover:bg-secondary' : '',
                       isCurrent ? 'bg-primary-soft' : '',
                       usable ? 'text-foreground' : 'text-muted-foreground/70',
@@ -362,7 +456,7 @@ export function NodePicker({
                       {statusNode && <span className="ml-1 flex shrink-0 items-center">{statusNode}</span>}
                     </span>
                     <span className="hidden justify-center sm:flex">
-                      <Badge plain className="justify-center">{n.protocol ?? n.transport}</Badge>
+                      <Badge plain className="max-w-[92px] justify-center truncate">{n.protocol ?? n.transport}</Badge>
                     </span>
                     {n.reason || n.supported === false ? (
                       <span className="truncate text-[11.5px] text-muted-foreground" title={n.reason || '参数不兼容'}>
@@ -373,9 +467,9 @@ export function NodePicker({
                         <RefreshCw className="size-3 animate-spin" /> 测速中 {testing.round}/{testing.total}…
                       </span>
                     ) : pilot ? (
-                      <NodeLatencyPair node={n} />
+                      <NodeLatencyCells node={n} />
                     ) : (
-                      <span className="inline-flex items-baseline whitespace-nowrap font-mono text-[11.5px] tabular-nums">
+                      <span className="inline-flex items-baseline justify-end whitespace-nowrap font-mono text-[11.5px] tabular-nums">
                         {!nodesProbed && !n.ok ? (
                           <span className="text-[11.5px] text-faint">未探测</span>
                         ) : n.ok ? (
@@ -386,18 +480,19 @@ export function NodePicker({
                       </span>
                     )}
                   </button>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    className="shrink-0"
-                    hidden={!pilot}
-                    disabled={n.supported === false || testDisabled}
-                    onClick={() => void probeNode(n.name)}
-                    title="测试此节点（Ping / URLTest）"
-                    aria-label={`测试节点 ${n.name}`}
-                  >
-                    <RefreshCw className={cn('size-3.5', (testing || n.measuring) && 'animate-spin')} />
-                  </Button>
+                  {pilot && (
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      className="w-8 shrink-0"
+                      disabled={n.supported === false || testDisabled}
+                      onClick={() => void probeNode(n.name)}
+                      title="测试此节点（Ping / URLTest）"
+                      aria-label={`测试节点 ${n.name}`}
+                    >
+                      <RefreshCw className={cn('size-3.5', (testing || n.measuring) && 'animate-spin')} />
+                    </Button>
+                  )}
                 </div>
               )
             })}

@@ -188,31 +188,59 @@ export function KernelManager({ disabled }: { disabled: boolean }) {
             {' · TCP · '}{pilotRuntime?.running ? (pilotRuntime.capabilities?.udp_targets ? 'UDP 可用' : '当前节点不支持 UDP') : 'UDP 取决于节点'}
           </div>
           {pilotRuntime?.blocked && <p className="text-xs text-destructive">{pilotRuntime.blocked}</p>}
-          {pilotRuntime && <details className="mt-1 text-xs" onToggle={async event => {
-            if (!event.currentTarget.open) return
-            setPreview(undefined)
-            setPreviewError('')
-            try {
-              setPreview(await request<NonNullable<typeof preview>>('kernel?preview=lab'))
-            } catch {
-              setPreviewError('无法读取本地节点和订阅信息')
-            }
-          }}>
-            <summary className="cursor-pointer">查看节点、协议兼容性和订阅</summary>
-            {!preview ? (previewError || '读取中…') : <>
-              <p>共 {preview.nodes.length} 个节点 · {preview.provider.configured ? '已配置订阅' : '未配置订阅'} · 订阅节点 {preview.provider.nodes} {preview.provider.updated}</p>
-              <ul className="max-h-52 overflow-auto">
-                {preview.nodes.map((node, i) => <li key={i} className="break-all py-1">
-                  {node.name} · {node.protocol} · {node.subscribed ? '订阅' : '手动'} · {node.supported ? '协议兼容' : node.reason || '参数不兼容'}
-                </li>)}
-              </ul>
-            </>}
-          </details>}
+          {pilotRuntime && (
+            <details className="mt-2 text-xs" onToggle={async event => {
+              if (!event.currentTarget.open) return
+              setPreview(undefined)
+              setPreviewError('')
+              try {
+                setPreview(await request<NonNullable<typeof preview>>('kernel?preview=lab'))
+              } catch {
+                setPreviewError('无法读取本地节点和订阅信息')
+              }
+            }}>
+              <summary className="cursor-pointer select-none text-[11.5px] font-medium text-primary hover:underline">
+                查看节点、协议兼容性和订阅
+              </summary>
+              <div className="mt-2 rounded-lg border border-line-2 bg-card-2 p-2.5">
+                {!preview ? (
+                  <p className="text-[11.5px] text-muted-foreground">{previewError || '读取中…'}</p>
+                ) : (
+                  <>
+                    <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line-2 pb-1.5 text-[11.5px] text-muted-foreground">
+                      <span>共 <b className="font-medium text-fg-2">{preview.nodes.length}</b> 个节点</span>
+                      <Badge plain variant={preview.provider.configured ? 'green' : 'muted'}>
+                        {preview.provider.configured ? '已配置订阅' : '未配置订阅'}
+                      </Badge>
+                      <span>订阅节点 {preview.provider.nodes}</span>
+                      {preview.provider.updated && <span className="font-mono text-[11px]">{preview.provider.updated}</span>}
+                    </div>
+                    {preview.nodes.length === 0 ? (
+                      <p className="py-1 text-[11.5px] text-muted-foreground">暂无节点</p>
+                    ) : (
+                      <ul className="max-h-52 divide-y divide-line-2 overflow-auto">
+                        {preview.nodes.map((node, i) => (
+                          <li key={i} className="flex flex-wrap items-center gap-1.5 py-1.5 text-[11.5px]">
+                            <span className="min-w-0 flex-1 truncate font-medium text-fg-2" title={node.name}>{node.name}</span>
+                            <Badge plain className="font-mono">{node.protocol}</Badge>
+                            <Badge plain variant="muted">{node.subscribed ? '订阅' : '手动'}</Badge>
+                            <Badge plain variant={node.supported ? 'green' : 'red'}>
+                              {node.supported ? '兼容' : node.reason || '不兼容'}
+                            </Badge>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </>
+                )}
+              </div>
+            </details>
+          )}
           {pilotRuntime?.error && <p className="text-xs text-destructive">{pilotRuntime.error}</p>}
         </div>
         <Button size="sm" disabled={disabled || runtime?.busy || selecting || !!checking || !!target || !!selection || pilotUnavailable}
           onClick={() => setSelection(pilotRuntime?.running ? 'stop' : 'tsu-lab')}>
-          {pilotRuntime?.running ? '停止 TsuLab' : pilotRuntime?.selected ? '启动 TsuLab' : '切换内核'}
+          {pilotRuntime?.running ? '停止 TsuLab' : pilotRuntime?.selected ? '启动 TsuLab' : '切换至此内核'}
         </Button>
       </div>
       <ConfirmDialog open={!!selection} onOpenChange={open => { if (!open && !selecting) setSelection(undefined) }}

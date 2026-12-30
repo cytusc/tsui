@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { ArrowDown, ArrowUp, ArrowUpDown, LayoutGrid, List as ListIcon, Play, Plus, RefreshCw, Replace } from 'lucide-react'
+import { LayoutGrid, List as ListIcon, Play, Plus, RefreshCw, Replace, Search, X } from 'lucide-react'
 import { Dot, PageHead } from '@/components/chrome'
-import { NodeLatencyCells, NodeLatencyPair, Rtt, nodeLatencyTone, rttClass } from '@/components/dialogs'
+import { NodeLatencyCells, NodeLatencyPair, Rtt, SortHeader, nodeLatencyTone, rttClass } from '@/components/dialogs'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Empty, ListCard, ListFoot, ListHead } from '@/components/ui/card'
@@ -16,48 +16,12 @@ import {
 } from '@/components/ui/dialog'
 import { Input, Textarea } from '@/components/ui/input'
 import { Segmented } from '@/components/ui/segmented'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { api, notify, useStore } from '@/lib/store'
 import { hasLatencyPair, nodeLatencyMs, nodeUsable } from '@/lib/model'
 import { cn } from '@/lib/utils'
 import type { NodeInfo } from '@/lib/api'
-
-function SortHeader({
-  label,
-  active,
-  dir,
-  onClick,
-  className,
-}: {
-  label: string
-  active: boolean
-  dir: 'asc' | 'desc' | null
-  onClick: () => void
-  className?: string
-}) {
-  const next = dir === 'asc' ? '降序' : '升序'
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      title={`按 ${label}${label === '节点' ? '名称' : '延迟'}${next}排列`}
-      className={cn(
-        'inline-flex items-center gap-1 whitespace-nowrap text-[10.5px] font-medium tracking-[.04em] transition-colors hover:text-foreground',
-        active ? 'text-foreground' : 'text-faint',
-        className,
-      )}
-    >
-      {label}
-      {active && dir === 'asc' ? (
-        <ArrowUp className="size-3" />
-      ) : active && dir === 'desc' ? (
-        <ArrowDown className="size-3" />
-      ) : (
-        <ArrowUpDown className="size-3 opacity-40" />
-      )}
-    </button>
-  )
-}
 
 function Stat({ label, children, hint }: { label: string; children: ReactNode; hint?: ReactNode }) {
   return (
@@ -488,12 +452,43 @@ export function ProviderView() {
             </Button>
           </div>
         </ListHead>
-        <div className="flex gap-3 p-3 text-xs">
-          <input aria-label="搜索节点" className="min-w-0 flex-1 bg-transparent" placeholder="搜索节点…" value={search} onChange={e=>setSearch(e.target.value)} />
-          <select aria-label="筛选协议" className="bg-card" value={protocol} onChange={e=>setProtocol(e.target.value)}>
-            <option value="">全部协议</option>
-            {protocols.map(p=><option key={p} value={p}>{p}</option>)}
-          </select>
+        <div className="flex flex-wrap items-center gap-2 border-b border-line-2 px-3.5 py-2.5">
+          <div className="relative min-w-[160px] flex-1">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              aria-label="搜索节点"
+              className="pl-8 pr-8"
+              placeholder="搜索节点名称…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            {search && (
+              <button
+                type="button"
+                aria-label="清除搜索"
+                onClick={() => setSearch('')}
+                className="absolute right-1 top-1/2 grid size-6 -translate-y-1/2 place-items-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground"
+              >
+                <X className="size-3.5" />
+              </button>
+            )}
+          </div>
+          <Select value={protocol && protocols.includes(protocol) ? protocol : '__all__'} onValueChange={(v) => setProtocol(v === '__all__' ? '' : v)}>
+            <SelectTrigger aria-label="筛选协议" className="w-[136px] shrink-0">
+              <SelectValue placeholder="全部协议" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__all__">全部协议</SelectItem>
+              {protocols.map((p) => (
+                <SelectItem key={p} value={p}>{p}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {(search.trim() !== '' || (protocol !== '' && protocols.includes(protocol))) && (
+            <span className="text-[11.5px] tabular-nums text-muted-foreground">
+              匹配 {visible.length} / {nodes.length}
+            </span>
+          )}
         </div>
         {nodes.length === 0 ? (
           nodesProbing ? (
@@ -537,9 +532,21 @@ export function ProviderView() {
               </div>
             </Empty>
           )
+        ) : visible.length === 0 ? (
+          <Empty title="没有匹配的节点">
+            <p className="mt-1 text-xs text-muted-foreground">请尝试调整搜索词或协议筛选条件</p>
+            <div className="mt-3 flex justify-center">
+              <Button size="sm" variant="secondary" onClick={() => { setSearch(''); setProtocol('') }}>
+                清除筛选
+              </Button>
+            </div>
+          </Empty>
         ) : nodeView === 'list' ? (
           <div>
-            <div className="hidden grid-cols-[minmax(0,1fr)_96px_168px_32px] items-center gap-3 border-b border-line-2 bg-card-2/60 px-3.5 py-1.5 text-[10.5px] font-medium tracking-[.04em] text-faint sm:grid">
+            <div className={cn(
+              'hidden items-center gap-3 border-b border-line-2 bg-card-2/60 px-3.5 py-1.5 text-[10.5px] font-medium tracking-[.04em] text-faint sm:grid',
+              pilot ? 'sm:grid-cols-[minmax(0,1fr)_124px_168px_56px_32px]' : 'sm:grid-cols-[minmax(0,1fr)_124px_104px_56px]',
+            )}>
               <SortHeader
                 label="节点"
                 active={sort?.key === 'name'}
@@ -547,7 +554,7 @@ export function ProviderView() {
                 onClick={() => toggleSort('name')}
                 className="justify-self-start"
               />
-              <span className="text-center">传输</span>
+              <span className="text-center">协议 / 来源</span>
               {pilot ? (
                 <span className="grid grid-cols-[68px_92px] items-center gap-2">
                   <SortHeader
@@ -568,7 +575,8 @@ export function ProviderView() {
               ) : (
                 <span className="text-right">延迟 / 状态</span>
               )}
-              <span className="text-center">测试</span>
+              <span className="text-center">操作</span>
+              {pilot && <span className="text-center">测试</span>}
             </div>
             {visible.map((n) => {
               const testing = probingNode?.name === n.name ? probingNode : null
@@ -577,9 +585,12 @@ export function ProviderView() {
               return (
                 <div
                   key={n.name}
-                  className="flex min-h-[44px] items-center gap-3 border-b border-line-2 px-3.5 py-2 text-[12.5px] transition-colors last:border-0 hover:bg-card-2"
+                  className={cn(
+                    'flex min-h-[44px] flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line-2 px-3.5 py-2 text-[12.5px] transition-colors last:border-0 hover:bg-card-2 sm:grid sm:flex-nowrap',
+                    pilot ? 'sm:grid-cols-[minmax(0,1fr)_124px_168px_56px_32px]' : 'sm:grid-cols-[minmax(0,1fr)_124px_104px_56px]',
+                  )}
                 >
-                  <span className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <span className="flex min-w-0 flex-1 items-center gap-2.5 max-sm:basis-[60%]">
                     <Dot tone={probeDotTone(n, nodesProbed, nodesProbing, testing, pilot)} />
                     <span
                       className={cn('min-w-0 flex-1 truncate', nodesProbed && n.ok ? 'font-medium text-foreground' : 'text-muted-foreground')}
@@ -587,12 +598,11 @@ export function ProviderView() {
                     >
                       {n.name}
                     </span>
-                    {selectButton && <span className="ml-auto flex shrink-0 items-center">{selectButton}</span>}
                   </span>
-                  <span className="flex shrink-0 justify-center sm:w-[96px]">
-                    <Badge plain className="justify-center">{n.protocol ?? n.transport} · {n.subscribed ? '订阅' : '手动'}</Badge>
+                  <span className="flex shrink-0 justify-center">
+                    <Badge plain className="max-w-[120px] justify-center truncate">{n.protocol ?? n.transport} · {n.subscribed ? '订阅' : '手动'}</Badge>
                   </span>
-                  <span className="flex shrink-0 items-center justify-end text-right sm:w-[168px]">
+                  <span className="flex shrink-0 items-center justify-end text-right">
                     {n.supported === false ? (
                       <span className="truncate text-xs text-muted-foreground" title={n.reason || '参数不兼容'}>{n.reason || '参数不兼容'}</span>
                     ) : pilot ? (
@@ -601,18 +611,23 @@ export function ProviderView() {
                       <ProbeReadout node={n} online={online} nodesProbed={nodesProbed} probing={nodesProbing} testing={testing} />
                     )}
                   </span>
-                  <span className="flex w-8 shrink-0 justify-center">
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      hidden={!pilot} disabled={testDisabled}
-                      onClick={() => void probeNode(n.name)}
-                      title="测试此节点（Ping / URLTest）"
-                      aria-label={`测试节点 ${n.name}`}
-                    >
-                      <RefreshCw className={cn('size-3.5', (testing || n.measuring) && 'animate-spin')} />
-                    </Button>
+                  <span className="flex shrink-0 items-center justify-center">
+                    {selectButton}
                   </span>
+                  {pilot && (
+                    <span className="flex w-8 shrink-0 justify-center">
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        disabled={testDisabled}
+                        onClick={() => void probeNode(n.name)}
+                        title="测试此节点（Ping / URLTest）"
+                        aria-label={`测试节点 ${n.name}`}
+                      >
+                        <RefreshCw className={cn('size-3.5', (testing || n.measuring) && 'animate-spin')} />
+                      </Button>
+                    </span>
+                  )}
                 </div>
               )
             })}
@@ -634,7 +649,7 @@ export function ProviderView() {
                 <div
                   key={n.name}
                   className={cn(
-                    'flex min-w-0 flex-col gap-2.5 rounded-lg border border-l-2 border-line-2 bg-card-2 px-3 py-2.5 transition-colors hover:bg-card',
+                    'flex min-w-0 flex-col gap-2 rounded-lg border border-l-2 border-line-2 bg-card-2 px-3 py-2.5 transition-colors hover:bg-card',
                     !nodesProbed || pending || (dual && tone === 'idle')
                       ? 'border-l-line'
                       : dual
@@ -661,32 +676,33 @@ export function ProviderView() {
                     >
                       {n.name}
                     </span>
-                    <Badge plain className="font-mono">{n.protocol ?? n.transport} · {n.subscribed ? '订阅' : '手动'}</Badge>
+                    <Badge plain className="max-w-[116px] truncate font-mono">{n.protocol ?? n.transport} · {n.subscribed ? '订阅' : '手动'}</Badge>
                   </div>
-                  <div className="flex min-h-[22px] items-center justify-between gap-2 border-t border-line-2 pt-2">
-                    <span className={cn('inline-flex items-center gap-1.5 text-[11.5px]', status.tone)}>
+                  {dual && (
+                    <div className="flex items-center justify-between gap-2 border-t border-line-2 pt-2">
+                      <NodeLatencyPair node={n} />
+                      {(testing || n.measuring) && <RefreshCw className="size-3 shrink-0 animate-spin text-faint" />}
+                    </div>
+                  )}
+                  <div className={cn('flex min-h-[26px] items-center justify-between gap-2', !dual && 'border-t border-line-2 pt-2')}>
+                    <span className={cn('inline-flex min-w-0 items-center gap-1.5 truncate text-[11.5px]', status.tone)}>
                       {status.label}
                     </span>
                     <span className="flex shrink-0 items-center gap-1">
+                      {!dual && n.supported !== false && <CardReadout node={n} nodesProbed={nodesProbed} probing={nodesProbing} testing={testing} />}
                       {selection(n)}
-                      {dual ? (
-                        <span className="inline-flex items-center gap-1">
-                          {(testing || n.measuring) && <RefreshCw className="size-3 animate-spin text-faint" />}
-                          <NodeLatencyPair node={n} />
-                        </span>
-                      ) : (
-                        n.supported !== false && <CardReadout node={n} nodesProbed={nodesProbed} probing={nodesProbing} testing={testing} />
+                      {pilot && (
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          disabled={testDisabled}
+                          onClick={() => void probeNode(n.name)}
+                          title="测试此节点（Ping / URLTest）"
+                          aria-label={`测试节点 ${n.name}`}
+                        >
+                          <RefreshCw className={cn('size-3.5', (testing || n.measuring) && 'animate-spin')} />
+                        </Button>
                       )}
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        hidden={!pilot} disabled={testDisabled}
-                        onClick={() => void probeNode(n.name)}
-                        title="测试此节点（Ping / URLTest）"
-                        aria-label={`测试节点 ${n.name}`}
-                      >
-                        <RefreshCw className={cn('size-3.5', testing && 'animate-spin')} />
-                      </Button>
                     </span>
                   </div>
                 </div>
