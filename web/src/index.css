@@ -192,7 +192,8 @@
   top: 0;
   width: 5px;
   height: 5px;
-  margin: -2.5px 0 0 -2.5px;
+  offset-anchor: center;
+  offset-rotate: 0deg;
   border-radius: 9999px;
   pointer-events: none;
   background: currentColor;
