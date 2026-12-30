@@ -401,6 +401,23 @@ impl Plan {
     pub(super) fn tun(&self) -> bool {
         self.config["mode"].as_str() == Some("adapter")
     }
+    pub(super) fn lane_exit(&self, lane: &str) -> Option<String> {
+        self.config
+            .get("lanes")
+            .and_then(|lanes| lanes.get(lane))
+            .and_then(toml_edit::Item::as_str)
+            .map(str::to_owned)
+    }
+    pub(super) fn set_lane(&mut self, lane: &str, exit: &str) {
+        if let Some(item) = self
+            .config
+            .get_mut("lanes")
+            .and_then(toml_edit::Item::as_table_like_mut)
+            .and_then(|lanes| lanes.get_mut(lane))
+        {
+            *item = toml_edit::value(exit);
+        }
+    }
     pub(super) fn prepare(exe: &Path, raw: &str, active: &str) -> Result<Self, String> {
         let version = version(exe)?;
         let reservation =
@@ -562,6 +579,14 @@ pub(super) fn agent() -> ureq::Agent {
         .build()
 }
 
+pub(super) fn preview_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .try_proxy_from_env(false)
+        .redirects(0)
+        .timeout(Duration::from_secs(12))
+        .build()
+}
+
 pub(super) fn read(agent: &ureq::Agent, base: &str, route: &str) -> Result<Value, String> {
     read_request(agent.get(&format!("{base}/{route}")))
 }
@@ -654,6 +679,31 @@ impl Process {
             .map_err(|_| "TsuLab 未接受所选节点")?;
         if read(&agent, &self.base, "status")?["active"] != name {
             return Err("无法确认 TsuLab 节点选择".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn switch_lane(&self, lane: &str, exit: &str) -> Result<(), String> {
+        if !self.online() {
+            return Err("TsuLab 未运行".into());
+        }
+        let query: String = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("lane", lane)
+            .append_pair("exit", exit)
+            .finish();
+        let agent = agent();
+        agent
+            .post(&format!("{}/switch?{query}", self.base))
+            .send_bytes(&[])
+            .map_err(|_| "TsuLab 未接受分流组出口")?;
+        let status = read(&agent, &self.base, "status")?;
+        let confirmed = status["lanes"].as_array().is_some_and(|lanes| {
+            lanes
+                .iter()
+                .any(|item| item["name"] == json!(lane) && item["exit"] == json!(exit))
+        });
+        if !confirmed {
+            return Err("无法确认 TsuLab 分流组出口".into());
         }
         Ok(())
     }

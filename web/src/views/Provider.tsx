@@ -563,9 +563,11 @@ export function ProviderView() {
         )}
 
         <ListFoot>
-          {pilot ? 'TCP 仅表示建连时间。协议检测通过出站连接目标，不能保证业务请求成功。' : online
-            ? '延迟来自内核批量握手探测。'
-            : '内核离线时显示本地 yamabiko.toml 中的节点与订阅；启动内核后自动进行握手探测。'}
+          {pilot
+            ? '延迟由 TsuLab 协议握手探测测得：经所选节点完成代理握手并连接目标，每个节点最多测 3 次取最快值。'
+            : online
+              ? '延迟来自内核批量握手探测。'
+              : '内核离线时显示本地 yamabiko.toml 中的节点与订阅；启动内核后自动进行握手探测。'}
         </ListFoot>
       </ListCard>
 

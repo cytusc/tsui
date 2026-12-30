@@ -644,10 +644,43 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             while(valid() && cursor < work.length) {
               const {node,index} = work[cursor++]
               setNodes(prev => prev.map(n => n.name===node.name && n.id===node.id ? {...n, measuring:true} : n))
-              let result: api.NodeInfo | undefined
-              try { result = await api.probeLab(index,node.id) } catch { /* control unavailable */ }
+              let best: api.NodeInfo | undefined
+              let bestRtt = Infinity
+              let failure: api.NodeInfo | undefined
+              let reason = ''
+              for (let round=0; round<3 && valid(); round++) {
+                let result: api.NodeInfo
+                try {
+                  result = await api.probeLab(index, node.id)
+                } catch (e) {
+                  reason = e instanceof Error ? e.message : '控制接口不可用'
+                  break
+                }
+                if (!valid()) return
+                if (result?.name !== node.name) {
+                  failure = result
+                  reason = result?.reason ?? result?.error ?? '节点已变化'
+                  break
+                }
+                if (!result.ok) {
+                  failure = result
+                  reason = result.reason ?? result.error ?? (result.timeout ? '探测超时' : '连接失败')
+                  break
+                }
+                const ms = Math.max(1, Math.round(Number(result.rtt_ms ?? 0)))
+                if (ms < bestRtt) {
+                  bestRtt = ms
+                  best = {...result, rtt_ms: ms}
+                }
+              }
               if (!valid()) return
-              const measured = result?.name===node.name ?  finalizeNode({...node,...result},lastGood.current) : {...node,reason:'暂不支持检测'}
+              let measured: api.NodeInfo
+              if (best) {
+                measured = finalizeNode({...node, ...best, ok:true, rtt_ms:bestRtt, reason:undefined},lastGood.current)
+              } else {
+                const base = failure ? {...node, ...failure, ok:false, rtt_ms:null} : {...node, ok:false, rtt_ms:null}
+                measured = finalizeNode({...base, reason:reason || base.reason || '探测失败'},lastGood.current)
+              }
               if (node.id) {
                 if (measured.ok) measurements.current.set(node.id,{time:Date.now(),node:measured})
                 else measurements.current.delete(node.id)
@@ -656,7 +689,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               if (!target) setProbeProgress({round:++done,total:work.length})
             }
           }
-          await Promise.all(Array.from({length:Math.min(4,work.length)},worker))
+          await Promise.all(Array.from({length:Math.min(8,work.length)},worker))
           if (valid() && !target && list.some(n=>n.supported)) stampProbed()
         } else {
           const result = await api.probeNodes()

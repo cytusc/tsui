@@ -2,7 +2,6 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react
 import { StoreProvider, useStoreMeta, type Key } from '@/lib/store'
 import { UpdateProvider } from '@/lib/update-store'
 import { BottomNav, NAV, OfflineBanner, TopBar, prefetchView, type ViewId } from '@/components/chrome'
-import { TrafficCard } from '@/components/traffic-card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Toaster } from '@/components/ui/sonner'
 import { Overview } from '@/views/Overview'
@@ -62,14 +61,8 @@ function Shell() {
   const [view, setView] = useState<ViewId>('overview')
   const [draft, setDraft] = useState<SettingsDraft>({})
   const [locate, setLocate] = useState<LocateTarget | null>(null)
-  const { refresh, gatewayMode, gatewayTools, pilot } = useStoreMeta()
-  const keys = useMemo(() => {
-    if (!pilot) return viewKeys(view, gatewayTools, gatewayMode)
-    if (view === 'overview') return KEYS.overview
-    if (view === 'connections') return ['status', 'connections'] as Key[]
-    if (view === 'provider' || view === 'settings' || view === 'rules' || view === 'logs') return KEYS[view]
-    return ['status'] as Key[]
-  }, [view, gatewayTools, gatewayMode, pilot])
+  const { refresh, gatewayMode, gatewayTools } = useStoreMeta()
+  const keys = useMemo(() => viewKeys(view, gatewayTools, gatewayMode), [view, gatewayTools, gatewayMode])
   const fill = FILL_VIEWS.has(view)
 
   useEffect(() => {
@@ -121,11 +114,7 @@ function Shell() {
           </div>
           <Suspense fallback={<ViewFallback />}>
             {view === 'overview' && <Overview onLocateRule={onLocateRule} />}
-            {view === 'flow' && (pilot ? (
-              <div className="mx-auto w-full max-w-[1160px]">
-                <TrafficCard />
-              </div>
-            ) : <Flow onLocateRule={onLocateRule} />)}
+            {view === 'flow' && <Flow onLocateRule={onLocateRule} />}
             {view === 'connections' && <Connections onLocateRule={onLocateRule} />}
             {view === 'logs' && <Logs gatewayMode={gatewayMode} />}
             {view === 'rules' && <Rules locate={locate} onLocated={onLocated} />}

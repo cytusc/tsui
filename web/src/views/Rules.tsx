@@ -367,7 +367,8 @@ export function Rules({ locate, onLocated }: { locate: LocateTarget | null; onLo
     try {
       const result = await runBusy(api.refreshDefaultRules)
       if (!result.ok) return notify('规则源刷新失败', result.error, 'error')
-      notify('已请求刷新规则源', '下载结果可在内核日志查看', 'success')
+      await refresh(['fields'])
+      notify('规则源已刷新', result.applyError ?? result.report ?? '下载完成并重新加载内核', result.applyError ? 'warning' : 'success', 4200)
     } catch (error) {
       notify('规则源刷新失败', error instanceof Error ? error.message : undefined, 'error')
     }
@@ -451,12 +452,12 @@ export function Rules({ locate, onLocated }: { locate: LocateTarget | null; onLo
               </div>
               <Button type="submit" variant="outline" size="sm">测试</Button>
             </form>
-            {!pilot && localConfig && !gatewayTools && (
+            {localConfig && !gatewayTools && (
               <Button variant="outline" size="sm" disabled={busy || !fields.supports_lanes} onClick={() => void installDefaults()}>
                 添加默认规则源
               </Button>
             )}
-            {!pilot && localConfig && !gatewayTools && fields.route_rules.some((rule) => rule.startsWith('list,https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/')) && (
+            {localConfig && !gatewayTools && fields.route_rules.some((rule) => rule.startsWith('list,https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/')) && (
               <Button variant="outline" size="sm" disabled={busy || !status} onClick={() => void refreshSources()}>
                 刷新规则源
               </Button>

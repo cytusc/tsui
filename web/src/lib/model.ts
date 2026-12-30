@@ -176,6 +176,7 @@ export interface NodeInfo {
   method?: string
   measuring?: boolean
   timeout?: boolean
+  error?: string | null
   protocol?: string
   reason?: string
   subscribed?: boolean

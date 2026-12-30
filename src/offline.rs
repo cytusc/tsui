@@ -658,6 +658,65 @@ pub fn expire_default_rule_cache(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+pub fn refresh_default_rule_cache(path: &Path) -> Result<Value, String> {
+    let doc = read_doc(path)?;
+    let rules = strings(
+        doc.get("route")
+            .and_then(Item::as_table)
+            .and_then(|route| route.get("rules")),
+    );
+    let providers: Vec<_> = windows_providers()
+        .filter(|(target, name, _)| {
+            rules.contains(&format!("list,{PROVIDER_BASE}{name}.list,{target}"))
+        })
+        .collect();
+    if providers.is_empty() {
+        return Err("请先添加默认远程规则源".into());
+    }
+    let directory = path.parent().unwrap_or(Path::new(".")).join("fetched");
+    fs::create_dir_all(&directory).map_err(|err| format!("无法创建规则缓存目录：{err}"))?;
+    let agent = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(25))
+        .build();
+    let mut refreshed = 0usize;
+    let mut failures = Vec::new();
+    for (target, name, cache) in providers {
+        let url = format!("{PROVIDER_BASE}{name}.list");
+        let result = (|| -> Result<(), String> {
+            let response = agent.get(&url).call().map_err(|_| "下载失败".to_owned())?;
+            let mut data = Vec::new();
+            use std::io::Read;
+            response
+                .into_reader()
+                .take(16 * 1024 * 1024)
+                .read_to_end(&mut data)
+                .map_err(|_| "读取失败".to_owned())?;
+            if data.is_empty() {
+                return Err("内容为空".to_owned());
+            }
+            let temporary = directory.join(format!("{cache}.tmp"));
+            fs::write(&temporary, &data).map_err(|err| format!("写入失败：{err}"))?;
+            fs::rename(&temporary, directory.join(cache))
+                .map_err(|err| format!("替换缓存失败：{err}"))?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => refreshed += 1,
+            Err(error) => failures.push(format!("{target}:{error}")),
+        }
+    }
+    if failures.is_empty() {
+        Ok(json!({"ok":true,"note":format!("已刷新 {refreshed} 个规则源")}))
+    } else if refreshed == 0 {
+        Err(format!("规则源刷新失败：{}", failures.join("；")))
+    } else {
+        Ok(json!({
+            "ok":true,
+            "note":format!("已刷新 {refreshed} 个规则源，{} 个失败：{}", failures.len(), failures.join("；")),
+        }))
+    }
+}
+
 fn extras(doc: &DocumentMut, key: &str) -> Vec<String> {
     strings(doc.get("tsui-extra").and_then(|t| t.get(key)))
 }

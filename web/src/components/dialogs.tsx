@@ -164,7 +164,7 @@ export function NodePicker({
       <DialogContent className="w-[min(540px,calc(100vw-32px))]">
         <DialogHeader>
           <DialogTitle>{pilot ? 'TsuLab · 选择节点' : lane ? `${laneName} · 选择出口` : '漏网之鱼 · 选择默认出口'}</DialogTitle>
-          <DialogDescription>当前 {current ?? '—'} · {pilot ? '兼容节点可直接切换，试点不执行连通性探测。' : '点击节点立即切换；延迟标「测」为最近一次节点探测值。'}</DialogDescription>
+          <DialogDescription>当前 {current ?? '—'} · {pilot ? '兼容节点可直接切换；延迟为协议握手探测值，每节点最多测 3 次取最快。' : '点击节点立即切换；延迟标「测」为最近一次节点探测值。'}</DialogDescription>
         </DialogHeader>
         <DialogBody>
           {lane && gatewayTools && (

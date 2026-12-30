@@ -497,7 +497,7 @@ pub(super) fn probe(shared: &Shared, index: usize, id: Option<&str>) -> Result<V
         .redirects(0)
         .timeout(std::time::Duration::from_secs(4))
         .build();
-    let result = lab_process::read(&agent, &base, &format!("probe?index={index}"))?;
+    let result = lab_process::read(&agent, &base, &format!("probe?index={index}&protocol=true"))?;
     if !shared
         .pilot
         .lock()
@@ -524,6 +524,15 @@ pub(super) fn get(shared: &Shared, route: &str, url: &str) -> Option<Result<Valu
             let since = crate::web::query(url, "since")
                 .and_then(|n| n.parse().ok())
                 .unwrap_or(0);
+            if let Some(process) = state.online()
+                && let Ok(logs) = lab_process::read(
+                    &lab_process::agent(),
+                    &process.base,
+                    &format!("logs?since={since}"),
+                )
+            {
+                return Ok(logs);
+            }
             return Ok(state
                 .process
                 .as_ref()
@@ -569,7 +578,7 @@ pub(super) fn get(shared: &Shared, route: &str, url: &str) -> Option<Result<Valu
             "preview" => {
                 let addr = crate::web::query(url, "addr").ok_or("请输入域名或 IP 地址")?;
                 lab_process::read_request(
-                    agent
+                    lab_process::preview_agent()
                         .get(&format!("{}/preview", process.base))
                         .query("addr", &addr),
                 )
@@ -586,6 +595,18 @@ pub(super) fn post(shared: &Shared, route: &str, body: &Value) -> Result<Value, 
     if route == "restart" {
         restart(shared)?;
         return Ok(json!({"ok":true}));
+    }
+    if route == "groups/defaults" {
+        let config = config(shared)?;
+        let saved = offline::install_default_rules(config)?;
+        restart(shared)?;
+        return Ok(json!({"ok":true,"note":saved["note"]}));
+    }
+    if route == "groups/refresh" {
+        let config = config(shared)?;
+        let saved = offline::refresh_default_rule_cache(config)?;
+        restart(shared)?;
+        return Ok(saved);
     }
     let mut state = shared.pilot.lock().expect("pilot state");
     match route {
@@ -625,8 +646,63 @@ pub(super) fn post(shared: &Shared, route: &str, body: &Value) -> Result<Value, 
             state.selected = selection;
             Ok(json!({"restart":false}))
         }
+        "switch" => {
+            let lane = body["lane"].as_str().ok_or("缺少分流组")?;
+            let name = body["exit"].as_str().ok_or("没有指定 TsuLab 节点")?;
+            let config = config(shared)?;
+            let original = offline::managed_source(config)?;
+            let old = {
+                let process = state.online().ok_or("TsuLab 未运行")?;
+                if !process.plan.tun() {
+                    return Err("分流组需要运行 TsuLab TUN".into());
+                }
+                if !process.plan.nodes.iter().any(|node| {
+                    node["supported"] == true
+                        && node["name"] == name
+                        && (body["id"].is_null() || node["id"] == body["id"])
+                }) {
+                    return Err("该节点当前不可用".into());
+                }
+                let old = process.plan.lane_exit(lane).ok_or("分流组不存在")?;
+                if old != name {
+                    process.switch_lane(lane, name)?;
+                }
+                old
+            };
+            if old == name {
+                return Ok(json!({"restart":false}));
+            }
+            let mut doc = original
+                .parse::<toml_edit::DocumentMut>()
+                .map_err(|_| "无法读取当前 TOML")?;
+            let item = doc
+                .get_mut("lanes")
+                .and_then(toml_edit::Item::as_table_like_mut)
+                .and_then(|lanes| lanes.get_mut(lane))
+                .ok_or("分流组不存在")?;
+            *item = toml_edit::value(name);
+            let candidate = config.with_extension(format!("tsu-lab.{}.staged", std::process::id()));
+            let persist = (|| {
+                fs::write(&candidate, doc.to_string()).map_err(|_| "无法暂存分流组出口")?;
+                if offline::managed_source(config)? != original {
+                    return Err("源配置已变化，请重试".to_owned());
+                }
+                offline::publish_settings(config, &candidate, &original)
+            })();
+            let _ = fs::remove_file(&candidate);
+            if let Err(error) = persist {
+                if let Some(process) = state.process.as_ref() {
+                    let _ = process.switch_lane(lane, &old);
+                }
+                return Err(error);
+            }
+            if let Some(process) = state.process.as_mut() {
+                process.plan.set_lane(lane, name);
+            }
+            Ok(json!({"restart":false}))
+        }
         "subscribe" | "nodes/add" | "rule" | "entry" | "entry/remove" | "fields" | "field"
-        | "group" | "groups/order" | "switch" => {
+        | "group" | "groups/order" => {
             let config = config(shared)?;
             let original = offline::managed_source(config)?;
             let candidate = config.with_extension(format!("tsu-lab.{}.staged", std::process::id()));
@@ -706,7 +782,58 @@ fn finish_settings(
             serde_json::from_value(body["order"].clone()).map_err(|_| "无效的分流组顺序")?;
         crate::groups::write_meta(path, &meta)?;
     }
+    if route == "group"
+        && let Some(id) = changed["id"].as_str()
+    {
+        let raw = body["name"]
+            .as_str()
+            .or_else(|| body["id"].as_str())
+            .ok_or("请输入组名")?;
+        let name = crate::web::display_name(raw)?;
+        let mut meta = crate::groups::read_meta(Some(path));
+        if id == name {
+            meta.labels.remove(id);
+        } else {
+            meta.labels.insert(id.to_owned(), name);
+        }
+        crate::groups::write_meta(path, &meta)?;
+    }
     Ok(changed)
+}
+
+fn resolve_group(path: &Path, original: &str, body: &Value) -> Result<(String, String), String> {
+    let raw = body["name"]
+        .as_str()
+        .or_else(|| body["id"].as_str())
+        .ok_or("请输入组名")?;
+    let name = crate::web::display_name(raw)?;
+    let doc = original
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|_| "无法读取当前 TOML")?;
+    let lanes: Vec<String> = doc
+        .get("lanes")
+        .and_then(toml_edit::Item::as_table_like)
+        .map(|lanes| lanes.iter().map(|(lane, _)| lane.to_owned()).collect())
+        .unwrap_or_default();
+    let meta = crate::groups::read_meta(Some(path));
+    crate::web::check_group_name_free(&name, None, &lanes, &meta)?;
+    let id = if crate::web::valid_lane_id(&name) {
+        name.clone()
+    } else {
+        let mut number = 1usize;
+        loop {
+            let candidate = format!("g{number}");
+            if crate::web::valid_lane_id(&candidate)
+                && !lanes
+                    .iter()
+                    .any(|lane| lane.eq_ignore_ascii_case(&candidate))
+            {
+                break candidate;
+            }
+            number += 1;
+        }
+    };
+    Ok((id, name))
 }
 
 fn save_settings(
@@ -719,40 +846,18 @@ fn save_settings(
 ) -> Result<Value, String> {
     let string = |key: &str| body[key].as_str().ok_or_else(|| format!("缺少 {key}"));
     let proxy = config::is_proxy_config(original);
-    if route == "switch" {
-        let plan = plan
-            .filter(|plan| plan.tun())
-            .ok_or("分流组需要运行 TsuLab TUN")?;
-        let lane = string("lane")?;
-        let node = string("exit")?;
-        if !plan.nodes.iter().any(|entry| {
-            entry["supported"] == true
-                && entry["name"] == node
-                && (body["id"].is_null() || entry["id"] == body["id"])
-        }) {
-            return Err("该节点当前不可用".into());
-        }
-        let mut doc = original
-            .parse::<toml_edit::DocumentMut>()
-            .map_err(|_| "无法读取当前 TOML")?;
-        let item = doc
-            .get_mut("lanes")
-            .and_then(toml_edit::Item::as_table_like_mut)
-            .and_then(|lanes| lanes.get_mut(lane))
-            .ok_or("分流组不存在")?;
-        *item = toml_edit::value(node);
-        fs::write(candidate, doc.to_string()).map_err(|_| "无法暂存分流组出口")?;
-        return Ok(json!({"ok":true,"restart":false}));
-    }
+    let group = if route == "group" {
+        Some(resolve_group(path, original, body)?)
+    } else {
+        None
+    };
     let edits = match route {
         "group" => vec![Edit::Set(
             Field::Group,
-            body["name"]
-                .as_str()
-                .or_else(|| body["id"].as_str())
-                .ok_or("请输入组名")?
-                .trim()
-                .to_owned(),
+            group
+                .as_ref()
+                .map(|(id, _)| id.clone())
+                .ok_or("请输入组名")?,
         )],
         "groups/order" => vec![Edit::ReorderGroups(
             body["order"]

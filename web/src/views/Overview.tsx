@@ -42,7 +42,6 @@ function Stat({ icon, label, value, hint }: { icon: ReactNode; label: ReactNode;
 
 export function Overview({ onLocateRule }: { onLocateRule: (target?: LocateTarget) => void }) {
   const { status, fields, nodes, busy, runBusy, refresh, savedEdits, acceptSavedEdits, restartNeedsAdmin, lastUpdated, nodesProbing, probeNodes, gatewayMode, gatewayTools, events, logs, errors } = useStore()
-  const { pilot } = useStore()
   const [picker, setPicker] = useState<string | null | false>(false)
   const [preview, setPreview] = useState(false)
   const [applying, setApplying] = useState<Partial<Record<'gateway_enabled' | 'china_direct', boolean>>>({})
@@ -118,29 +117,6 @@ export function Overview({ onLocateRule }: { onLocateRule: (target?: LocateTarge
   }
 
   const rtt = status?.stats.rtt_ms ?? null
-
-  if (pilot) return (
-    <div className="animate-page-in mx-auto flex w-full max-w-[1160px] flex-col gap-3">
-      <PageHead hint={status ? `TsuLab · ${status.version ?? '—'} · ${fields?.socks_listen ?? '回环代理'}` : 'TsuLab · 离线'}
-        actions={<>
-          <Button variant="outline" size="sm" disabled={nodesProbing || !status} onClick={() => void probeNodes()}>
-            <Satellite className="size-3.5" /> {nodesProbing ? '探测中…' : '探测节点'}
-          </Button>
-          <Button size="sm" disabled={busy || !status} onClick={() => setPicker(null)}>选择节点</Button>
-        </>} />
-      <ListCard>
-        <div className="grid grid-cols-2 gap-px bg-line-2 md:grid-cols-4">
-          <Stat icon={<Network size={14} />} label="当前出口" value={status?.active || '—'} />
-          <Stat icon={<Activity size={14} />} label="活动连接" value={status?.stats.active_connections ?? '—'}
-            hint={status?.stats.total_connections == null ? undefined : `累计 ${status.stats.total_connections}`} />
-          <Stat icon={<ArrowDownUp size={14} />} label="累计下载" value={status ? bytesShort(status.stats.bytes_down) : '—'} />
-          <Stat icon={<ArrowDownUp size={14} />} label="累计上传" value={status ? bytesShort(status.stats.bytes_up) : '—'} />
-        </div>
-      </ListCard>
-      <NodePicker open={picker === null && Boolean(status)} onOpenChange={(open) => { if (!open) setPicker(false) }}
-        lane={null} laneName="默认出口" onSwitched={() => void refresh(['status'])} />
-    </div>
-  )
 
   return (
     <div className="animate-page-in mx-auto flex w-full max-w-[1160px] flex-col gap-3">

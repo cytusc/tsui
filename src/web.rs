@@ -949,7 +949,7 @@ pub(crate) fn field_edit(body: &Value) -> Result<Edit, String> {
     Ok(Edit::Set(field, value))
 }
 
-fn display_name(raw: &str) -> Result<String, String> {
+pub(crate) fn display_name(raw: &str) -> Result<String, String> {
     let name = raw.trim();
     if name.is_empty() {
         return Err("请输入组名".into());
@@ -963,7 +963,7 @@ fn display_name(raw: &str) -> Result<String, String> {
     Ok(name.to_owned())
 }
 
-fn valid_lane_id(id: &str) -> bool {
+pub(crate) fn valid_lane_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 32
         && id
@@ -995,7 +995,7 @@ fn lane_names(
     Err("无法读取当前分流组".into())
 }
 
-fn check_group_name_free(
+pub(crate) fn check_group_name_free(
     name: &str,
     ignore_id: Option<&str>,
     lanes: &[String],
