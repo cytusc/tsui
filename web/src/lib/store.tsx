@@ -201,7 +201,7 @@ interface ProbeSnapshot {
   at: number
 }
 
-const PROBE_CACHE_KEY = 'tsu.nodeLatency.v1'
+const PROBE_CACHE_KEY = 'tsu.nodeLatency.v2'
 const PROBE_TTL_MS = 5 * 60_000
 const PROBE_CACHE_RETENTION_MS = 7 * 24 * 60 * 60_000
 
@@ -269,7 +269,7 @@ function applySnapshot(node: api.NodeInfo, snapshot: ProbeSnapshot | undefined, 
     } else if (ping?.ok && ping.ms != null) {
       next.ok = true
       next.rtt_ms = ping.ms
-      next.method = 'TCP'
+      next.method = 'ICMP'
       next.probe = 'ok'
       next.timeout = false
       next.error = urltest?.error ?? null
@@ -863,9 +863,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 const rounds = target ? 3 : 1
                 const ping = await measureNodeMetric(node, index, 'ping', rounds, valid)
                 if (!valid()) return
-                const urltest = ping.ok
-                  ? await measureNodeMetric(node, index, 'urltest', rounds, valid)
-                  : { ok: false, ms: null, timeout: ping.timeout, error: ping.error ?? 'Ping 失败' }
+                const urltest = await measureNodeMetric(node, index, 'urltest', rounds, valid)
                 if (!valid()) return
                 const at = Date.now()
                 const key = probeKey(node, true)

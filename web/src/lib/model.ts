@@ -192,7 +192,7 @@ export interface NodeInfo {
   transport: string
   ok: boolean
   rtt_ms: number | null
-  /** 最近一次 Ping（TCP 建连）探测结果。 */
+  /** 最近一次 Ping（ICMP Echo）探测结果。 */
   ping?: ProbeResult | null
   /** 最近一次 URLTest（经节点访问 gstatic 204）探测结果。 */
   urltest?: ProbeResult | null

@@ -87,7 +87,7 @@ export function nodeLatencyTone(node: api.NodeInfo): 'ok' | 'warn' | 'err' | 'id
   return node.ping?.ok ? 'ok' : 'err'
 }
 
-/** TsuLab 双指标延迟：Ping（TCP 建连）与 URLTest（经节点访问 gstatic 204）。固定列宽让标签与数值紧凑对齐。 */
+/** TsuLab 双指标延迟：Ping（ICMP）与 URLTest（经节点访问 gstatic 204）。固定列宽让标签与数值紧凑对齐。 */
 export function NodeLatencyPair({ node, className }: { node: api.NodeInfo; className?: string }) {
   const ping = metricReadout(node.ping)
   const url = metricReadout(node.urltest)
@@ -95,7 +95,7 @@ export function NodeLatencyPair({ node, className }: { node: api.NodeInfo; class
     <span className={cn('inline-grid shrink-0 grid-cols-[68px_92px] items-baseline gap-2 whitespace-nowrap font-mono text-[11px] tabular-nums', className)}>
       <span
         className="inline-flex items-baseline gap-1"
-        title={`Ping：TCP 建连延迟${ping.title ? `（${ping.title}）` : ''}`}
+        title={`Ping：ICMP 往返延迟${ping.title ? `（${ping.title}）` : ''}`}
       >
         <span className="w-[23px] shrink-0 font-sans text-[10px] text-muted-foreground">Ping</span>
         <span className="inline-flex items-baseline gap-0.5">
@@ -215,7 +215,7 @@ export function NodePicker({
       <DialogContent className="w-[min(780px,calc(100vw-32px))]">
         <DialogHeader>
           <DialogTitle>{pilot ? 'TsuLab · 选择节点' : lane ? `${laneName} · 选择出口` : '漏网之鱼 · 选择默认出口'}</DialogTitle>
-          <DialogDescription>当前 {current ?? '—'} · {pilot ? '兼容节点可直接切换；延迟取自后台最近一次静默探测（Ping 为 TCP 建连，URLTest 为经节点访问 gstatic 204），切换不会触发测试。' : '点击节点立即切换；延迟标「测」为最近一次节点探测值。'}</DialogDescription>
+          <DialogDescription>当前 {current ?? '—'} · {pilot ? '兼容节点可直接切换；延迟取自后台最近一次静默探测（Ping 为 ICMP，URLTest 为经节点访问 gstatic 204），切换不会触发测试。' : '点击节点立即切换；延迟标「测」为最近一次节点探测值。'}</DialogDescription>
         </DialogHeader>
         <DialogBody>
           {lane && gatewayTools && (

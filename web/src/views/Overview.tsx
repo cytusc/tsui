@@ -273,7 +273,7 @@ export function Overview({ onLocateRule }: { onLocateRule: (target?: LocateTarge
                 <span><b className="font-medium text-fg-2">自动选择</b> 连续两次探测都更快（快 30ms 且 20% 以上）才切换</span>
                 <span><b className="font-medium text-fg-2">故障转移</b> 首选失效时切最快可用节点，恢复后切回</span>
               </div>
-              <span className="flex-1 text-[11px] text-faint">延迟取自后台静默探测（Ping 为 TCP 建连，URLTest 为经节点访问 gstatic 204），标「测」的为最近一次节点探测结果</span>
+              <span className="flex-1 text-[11px] text-faint">延迟取自后台静默探测（Ping 为 ICMP，URLTest 为经节点访问 gstatic 204），标「测」的为最近一次节点探测结果</span>
               <span className="font-mono text-[11px]">{lastUpdated ? `更新于 ${lastUpdated}` : ''}</span>
             </ListFoot>
           </ListCard>

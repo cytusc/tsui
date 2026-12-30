@@ -478,7 +478,7 @@ pub(super) fn snapshot(shared: &Shared) -> Value {
 
 fn probe_query(index: usize, mode: Option<&str>) -> Result<String, String> {
     let suffix = match mode {
-        Some("ping") => "&payload=tcp",
+        Some("ping") => "&payload=icmp",
         Some("urltest") => "&payload=urltest",
         Some("protocol") | None => "&protocol=true",
         Some(_) => return Err("无效探测模式".into()),
@@ -973,7 +973,7 @@ mod tests {
     fn probe_query_maps_modes() {
         assert_eq!(
             probe_query(2, Some("ping")).unwrap(),
-            "probe?index=2&payload=tcp"
+            "probe?index=2&payload=icmp"
         );
         assert_eq!(
             probe_query(2, Some("urltest")).unwrap(),

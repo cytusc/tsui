@@ -201,7 +201,7 @@ export function ProviderView() {
   const protocols = [...new Set(nodes.map(n => n.protocol ?? n.transport))]
   const visible = nodes.filter(n => (!protocol || !protocols.includes(protocol) || (n.protocol ?? n.transport) === protocol) && n.name.toLowerCase().includes(search.trim().toLowerCase()))
   if (sort === 'name') visible.sort((a,b)=>a.name.localeCompare(b.name))
-  if (sort === 'latency') visible.sort((a,b)=>(nodeLatencyMs(a) ?? Infinity)-(nodeLatencyMs(b) ?? Infinity))
+  if (sort === 'latency') visible.sort((a,b)=>Number(nodeUsable(b))-Number(nodeUsable(a))||(nodeLatencyMs(a) ?? Infinity)-(nodeLatencyMs(b) ?? Infinity))
 
   const choose = async (node:api.NodeInfo) => {
     try {
@@ -619,7 +619,7 @@ export function ProviderView() {
 
         <ListFoot>
           {pilot
-            ? 'Ping 为 TCP 建连延迟，URLTest 为经节点访问 gstatic 204 的 HTTPS 延迟；延迟由后台静默探测定时刷新，切换节点不会触发测试。'
+            ? 'Ping 为 ICMP 延迟，URLTest 为经节点访问 gstatic 204 的 HTTPS 延迟；延迟由后台静默探测定时刷新，切换节点不会触发测试。'
             : online
               ? '延迟来自内核批量握手探测。'
               : '内核离线时显示本地 yamabiko.toml 中的节点与订阅；启动内核后自动进行握手探测。'}
