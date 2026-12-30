@@ -486,10 +486,10 @@ export function ProviderView() {
           )
         ) : nodeView === 'list' ? (
           <div>
-            <div className="hidden grid-cols-[minmax(0,1fr)_112px_172px_32px] items-center gap-3 border-b border-line-2 bg-card-2/60 px-3.5 py-1.5 text-[10.5px] font-medium tracking-[.04em] text-faint sm:grid">
+            <div className="hidden grid-cols-[minmax(0,1fr)_96px_168px_32px] items-center gap-3 border-b border-line-2 bg-card-2/60 px-3.5 py-1.5 text-[10.5px] font-medium tracking-[.04em] text-faint sm:grid">
               <span>节点</span>
               <span className="text-center">传输</span>
-              <span className="text-right">{pilot ? 'Ping / URLTest' : '延迟 / 状态'}</span>
+              <span className={pilot ? undefined : 'text-right'}>{pilot ? 'Ping / URLTest' : '延迟 / 状态'}</span>
               <span className="text-center">测试</span>
             </div>
             {visible.map((n) => {
@@ -511,10 +511,10 @@ export function ProviderView() {
                     </span>
                     {selectButton && <span className="ml-auto flex shrink-0 items-center">{selectButton}</span>}
                   </span>
-                  <span className="flex shrink-0 justify-center sm:w-[112px]">
-                    <Badge plain className="sm:w-[108px] sm:justify-center">{n.protocol ?? n.transport} · {n.subscribed ? '订阅' : '手动'}</Badge>
+                  <span className="flex shrink-0 justify-center sm:w-[96px]">
+                    <Badge plain className="justify-center">{n.protocol ?? n.transport} · {n.subscribed ? '订阅' : '手动'}</Badge>
                   </span>
-                  <span className="flex shrink-0 items-center justify-end text-right sm:w-[172px]">
+                  <span className="flex shrink-0 items-center justify-end text-right sm:w-[168px]">
                     {n.supported === false ? (
                       <span className="truncate text-xs text-muted-foreground" title={n.reason || '参数不兼容'}>{n.reason || '参数不兼容'}</span>
                     ) : pilot ? (

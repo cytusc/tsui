@@ -87,27 +87,27 @@ export function nodeLatencyTone(node: api.NodeInfo): 'ok' | 'warn' | 'err' | 'id
   return node.ping?.ok ? 'ok' : 'err'
 }
 
-/** TsuLab 双指标延迟：Ping（TCP 建连）与 URLTest（经节点访问 gstatic 204）。固定列宽保证多行对齐。 */
+/** TsuLab 双指标延迟：Ping（TCP 建连）与 URLTest（经节点访问 gstatic 204）。固定列宽让标签与数值紧凑对齐。 */
 export function NodeLatencyPair({ node, className }: { node: api.NodeInfo; className?: string }) {
   const ping = metricReadout(node.ping)
   const url = metricReadout(node.urltest)
   return (
-    <span className={cn('inline-grid shrink-0 grid-cols-[74px_90px] items-center gap-2 whitespace-nowrap font-mono text-[11px] tabular-nums', className)}>
+    <span className={cn('inline-grid shrink-0 grid-cols-[68px_92px] items-baseline gap-2 whitespace-nowrap font-mono text-[11px] tabular-nums', className)}>
       <span
-        className="inline-flex items-center justify-between gap-1"
+        className="inline-flex items-baseline gap-1"
         title={`Ping：TCP 建连延迟${ping.title ? `（${ping.title}）` : ''}`}
       >
-        <span className="font-sans text-[10px] text-muted-foreground">Ping</span>
+        <span className="w-[23px] shrink-0 font-sans text-[10px] text-muted-foreground">Ping</span>
         <span className="inline-flex items-baseline gap-0.5">
           <span className={ping.className}>{ping.text}</span>
           {ping.unit && <span className="text-[9.5px] text-faint">ms</span>}
         </span>
       </span>
       <span
-        className="inline-flex items-center justify-between gap-1"
+        className="inline-flex items-baseline gap-1"
         title={`URLTest：经节点访问 gstatic 204 的 HTTPS 延迟${url.title ? `（${url.title}）` : ''}`}
       >
-        <span className="font-sans text-[10px] text-muted-foreground">URLTest</span>
+        <span className="w-[42px] shrink-0 font-sans text-[10px] text-muted-foreground">URLTest</span>
         <span className="inline-flex items-baseline gap-0.5">
           <span className={url.className}>{url.text}</span>
           {url.unit && <span className="text-[9.5px] text-faint">ms</span>}
@@ -212,7 +212,7 @@ export function NodePicker({
 
   return (
     <Dialog open={open} onOpenChange={(v) => { if (!busy && !switching) onOpenChange(v) }}>
-      <DialogContent className="w-[min(860px,calc(100vw-32px))]">
+      <DialogContent className="w-[min(780px,calc(100vw-32px))]">
         <DialogHeader>
           <DialogTitle>{pilot ? 'TsuLab · 选择节点' : lane ? `${laneName} · 选择出口` : '漏网之鱼 · 选择默认出口'}</DialogTitle>
           <DialogDescription>当前 {current ?? '—'} · {pilot ? '兼容节点可直接切换；延迟取自后台最近一次静默探测（Ping 为 TCP 建连，URLTest 为经节点访问 gstatic 204），切换不会触发测试。' : '点击节点立即切换；延迟标「测」为最近一次节点探测值。'}</DialogDescription>
@@ -325,7 +325,7 @@ export function NodePicker({
                     disabled={disabled}
                     onClick={() => void doSwitch(n.name)}
                     className={cn(
-                      'grid min-h-10 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_172px_64px] items-center gap-2 rounded-lg px-2 py-1 text-left text-[12.5px] transition-colors sm:grid-cols-[minmax(0,1fr)_72px_172px_64px]',
+                      'grid min-h-10 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_168px] items-center gap-2 rounded-lg px-2 py-1 text-left text-[12.5px] transition-colors sm:grid-cols-[minmax(0,1fr)_70px_168px]',
                       usable && !disabled ? 'hover:bg-secondary' : '',
                       isCurrent ? 'bg-primary-soft' : '',
                       usable ? 'text-foreground' : 'text-muted-foreground/70',
@@ -335,36 +335,31 @@ export function NodePicker({
                     <span className="flex min-w-0 items-center gap-2">
                       <Dot tone={dotTone} />
                       <span className="min-w-0 flex-1 truncate font-medium" title={n.name}>{n.name}</span>
+                      {statusNode && <span className="ml-1 flex shrink-0 items-center">{statusNode}</span>}
                     </span>
                     <span className="hidden justify-center sm:flex">
-                      <Badge plain className="w-[68px] justify-center">{n.protocol ?? n.transport}</Badge>
+                      <Badge plain className="justify-center">{n.protocol ?? n.transport}</Badge>
                     </span>
                     {n.reason || n.supported === false ? (
-                      <span className="col-span-2 truncate text-[11.5px] text-muted-foreground" title={n.reason || '参数不兼容'}>
+                      <span className="truncate text-[11.5px] text-muted-foreground" title={n.reason || '参数不兼容'}>
                         {n.reason || '参数不兼容'}
                       </span>
                     ) : testing ? (
-                      <span className="col-span-2 inline-flex items-center justify-end gap-1 whitespace-nowrap text-[11.5px] text-muted-foreground">
+                      <span className="inline-flex items-center gap-1 whitespace-nowrap text-[11.5px] text-muted-foreground">
                         <RefreshCw className="size-3 animate-spin" /> 测速中 {testing.round}/{testing.total}…
                       </span>
                     ) : pilot ? (
-                      <>
-                        <span className="flex justify-end"><NodeLatencyPair node={n} /></span>
-                        <span className="flex min-w-0 items-center justify-end text-right">{statusNode}</span>
-                      </>
+                      <NodeLatencyPair node={n} />
                     ) : (
-                      <>
-                        <span className="flex justify-end whitespace-nowrap font-mono text-[11.5px] tabular-nums">
-                          {!nodesProbed && !n.ok ? (
-                            <span className="text-[11.5px] text-faint">未探测</span>
-                          ) : n.ok ? (
-                            <span className={rttClass(n.rtt_ms)}>{n.method} {n.rtt_ms ?? '—'} ms</span>
-                          ) : (
-                            <span className="text-[11.5px] text-destructive/80">未测通</span>
-                          )}
-                        </span>
-                        <span className="flex min-w-0 items-center justify-end text-right">{statusNode}</span>
-                      </>
+                      <span className="inline-flex items-baseline whitespace-nowrap font-mono text-[11.5px] tabular-nums">
+                        {!nodesProbed && !n.ok ? (
+                          <span className="text-[11.5px] text-faint">未探测</span>
+                        ) : n.ok ? (
+                          <span className={rttClass(n.rtt_ms)}>{n.method} {n.rtt_ms ?? '—'} ms</span>
+                        ) : (
+                          <span className="text-[11.5px] text-destructive/80">未测通</span>
+                        )}
+                      </span>
                     )}
                   </button>
                   <Button

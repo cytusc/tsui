@@ -260,7 +260,7 @@ export function Overview({ onLocateRule }: { onLocateRule: (target?: LocateTarge
                         title={`切换出口节点：${lane.exit}`}
                         className="w-[190px] max-sm:w-[116px]"
                       />
-                      <span className={cn('hidden justify-end text-right sm:flex', pilot ? 'w-[172px]' : 'w-[70px]')}>{delay}</span>
+                      <span className={cn('hidden justify-end text-right sm:flex', pilot ? 'w-[168px]' : 'w-[70px]')}>{delay}</span>
                     </div>
                   </div>
                 )
