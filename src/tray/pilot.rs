@@ -476,7 +476,23 @@ pub(super) fn snapshot(shared: &Shared) -> Value {
         "capabilities":{"http_connect":true,"socks5":true,"tcp_targets":true,"udp_targets":status["udp_targets"]==true,"tun":status["tun"]==true,"system_proxy":false,"gateway":false,"rules":status["tun"]==true,"logs":true}})
 }
 
-pub(super) fn probe(shared: &Shared, index: usize, id: Option<&str>) -> Result<Value, String> {
+fn probe_query(index: usize, mode: Option<&str>) -> Result<String, String> {
+    let suffix = match mode {
+        Some("ping") => "&payload=tcp",
+        Some("urltest") => "&payload=urltest",
+        Some("protocol") | None => "&protocol=true",
+        Some(_) => return Err("无效探测模式".into()),
+    };
+    Ok(format!("probe?index={index}{suffix}"))
+}
+
+pub(super) fn probe(
+    shared: &Shared,
+    index: usize,
+    id: Option<&str>,
+    mode: Option<&str>,
+) -> Result<Value, String> {
+    let path = probe_query(index, mode)?;
     let (base, pid) = {
         let mut state = shared.pilot.lock().expect("pilot state");
         let process = state.online().ok_or("TsuLab 未运行")?;
@@ -497,7 +513,7 @@ pub(super) fn probe(shared: &Shared, index: usize, id: Option<&str>) -> Result<V
         .redirects(0)
         .timeout(std::time::Duration::from_secs(4))
         .build();
-    let result = lab_process::read(&agent, &base, &format!("probe?index={index}&protocol=true"))?;
+    let result = lab_process::read(&agent, &base, &path)?;
     if !shared
         .pilot
         .lock()
@@ -947,4 +963,27 @@ pub(super) fn operation<T>(
     let result = f();
     super::finish_kernel_action(shared, Ok(()), false);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::probe_query;
+
+    #[test]
+    fn probe_query_maps_modes() {
+        assert_eq!(
+            probe_query(2, Some("ping")).unwrap(),
+            "probe?index=2&payload=tcp"
+        );
+        assert_eq!(
+            probe_query(2, Some("urltest")).unwrap(),
+            "probe?index=2&payload=urltest"
+        );
+        assert_eq!(
+            probe_query(2, Some("protocol")).unwrap(),
+            "probe?index=2&protocol=true"
+        );
+        assert_eq!(probe_query(2, None).unwrap(), "probe?index=2&protocol=true");
+        assert!(probe_query(2, Some("dns")).is_err());
+    }
 }

@@ -53,7 +53,7 @@ interface Store {
   gatewayTools: boolean
   localConfig: boolean
   events: api.GatewayEvent[]
-  probeNodes: (force?: boolean) => Promise<void>
+  probeNodes: (force?: boolean, silent?: boolean) => Promise<void>
   probeNode: (name: string) => Promise<void>
   runBusy: <T>(job: () => Promise<T>) => Promise<T>
   setIntervalSec: (s: number) => void
@@ -185,6 +185,155 @@ function finalizeNode(node: api.NodeInfo, lastGood: Map<string, LastGoodNode>): 
   return { ...node, ok: false, probe: 'down' as const }
 }
 
+interface LegacyProbeSnapshot {
+  ok: boolean
+  ms: number | null
+  probe?: api.NodeInfo['probe']
+  last_ms?: number | null
+  timeout?: boolean
+  error?: string | null
+}
+
+interface ProbeSnapshot {
+  ping?: api.ProbeResult | null
+  urltest?: api.ProbeResult | null
+  legacy?: LegacyProbeSnapshot | null
+  at: number
+}
+
+const PROBE_CACHE_KEY = 'tsu.nodeLatency.v1'
+const PROBE_TTL_MS = 5 * 60_000
+const PROBE_CACHE_RETENTION_MS = 7 * 24 * 60 * 60_000
+
+function probeKey(node: api.NodeInfo, pilot: boolean): string {
+  return `${pilot ? 'lab' : 'yhb'}:${pilot ? node.id ?? node.name : node.name}`
+}
+
+function loadProbeCache(): Record<string, ProbeSnapshot> {
+  try {
+    const raw = localStorage.getItem(PROBE_CACHE_KEY)
+    if (!raw) return {}
+    const data: unknown = JSON.parse(raw)
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return {}
+    const cache: Record<string, ProbeSnapshot> = {}
+    for (const [key, value] of Object.entries(data as Record<string, unknown>)) {
+      if (value && typeof value === 'object' && typeof (value as ProbeSnapshot).at === 'number') {
+        cache[key] = value as ProbeSnapshot
+      }
+    }
+    return cache
+  } catch {
+    return {}
+  }
+}
+
+function persistProbeCache(cache: Record<string, ProbeSnapshot>) {
+  try {
+    const cutoff = Date.now() - PROBE_CACHE_RETENTION_MS
+    for (const [key, snapshot] of Object.entries(cache)) {
+      if (!snapshot || snapshot.at < cutoff) delete cache[key]
+    }
+    localStorage.setItem(PROBE_CACHE_KEY, JSON.stringify(cache))
+  } catch {
+    /* ignore */
+  }
+}
+
+function latestCacheAt(cache: Record<string, ProbeSnapshot>, pilot?: boolean): number {
+  let latest = 0
+  const prefix = pilot === undefined ? '' : pilot ? 'lab:' : 'yhb:'
+  for (const [key, snapshot] of Object.entries(cache)) {
+    if (!key.startsWith(prefix)) continue
+    if (snapshot && typeof snapshot.at === 'number' && snapshot.at > latest) latest = snapshot.at
+  }
+  return latest
+}
+
+function formatStamp(ms: number): string {
+  return new Date(ms).toLocaleTimeString('zh-CN', { hour12: false })
+}
+
+function applySnapshot(node: api.NodeInfo, snapshot: ProbeSnapshot | undefined, pilot: boolean): api.NodeInfo {
+  if (!snapshot) return node
+  if (pilot) {
+    const ping = snapshot.ping ?? null
+    const urltest = snapshot.urltest ?? null
+    const next: api.NodeInfo = { ...node, ping, urltest, probe_at: snapshot.at }
+    if (urltest?.ok && urltest.ms != null) {
+      next.ok = true
+      next.rtt_ms = urltest.ms
+      next.method = 'URLTest'
+      next.probe = 'ok'
+      next.timeout = false
+      next.error = null
+    } else if (ping?.ok && ping.ms != null) {
+      next.ok = true
+      next.rtt_ms = ping.ms
+      next.method = 'TCP'
+      next.probe = 'ok'
+      next.timeout = false
+      next.error = urltest?.error ?? null
+    } else {
+      const failed = urltest ?? ping
+      next.ok = false
+      next.rtt_ms = null
+      next.probe = 'down'
+      next.timeout = failed?.timeout
+      next.error = failed?.error ?? null
+    }
+    return next
+  }
+  const legacy = snapshot.legacy
+  if (!legacy) return { ...node, probe_at: snapshot.at }
+  return {
+    ...node,
+    ok: legacy.ok,
+    rtt_ms: legacy.ms,
+    probe: legacy.probe ?? (legacy.ok ? 'ok' : 'down'),
+    last_rtt_ms: legacy.last_ms ?? null,
+    timeout: legacy.timeout,
+    error: legacy.error ?? null,
+    probe_at: snapshot.at,
+  }
+}
+
+async function measureNodeMetric(
+  node: api.NodeInfo,
+  index: number,
+  mode: api.ProbeMode,
+  rounds: number,
+  valid: () => boolean,
+): Promise<api.ProbeResult> {
+  let best: number | null = null
+  let failure: api.ProbeResult = { ok: false, ms: null, error: '探测失败' }
+  for (let round = 0; round < rounds && valid(); round++) {
+    let result: api.NodeInfo
+    try {
+      result = await api.probeLab(index, node.id, mode)
+    } catch (e) {
+      if (!valid()) return { ok: false, ms: null, error: '已取消' }
+      failure = { ok: false, ms: null, error: e instanceof Error ? e.message : '控制接口不可用' }
+      break
+    }
+    if (!valid()) return { ok: false, ms: null, error: '已取消' }
+    if (result?.name !== node.name) {
+      return { ok: false, ms: null, error: result?.reason ?? result?.error ?? '节点已变化' }
+    }
+    if (!result.ok) {
+      failure = {
+        ok: false,
+        ms: null,
+        timeout: Boolean(result.timeout),
+        error: result.reason ?? result.error ?? (result.timeout ? '探测超时' : '连接失败'),
+      }
+      break
+    }
+    const ms = Math.max(1, Math.round(Number(result.rtt_ms ?? 0)))
+    if (best == null || ms < best) best = ms
+  }
+  return best != null ? { ok: true, ms: best } : failure
+}
+
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<api.Status | null>(null)
   const [pilot, setPilot] = useState(false)
@@ -201,8 +350,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [fields, setFields] = useState<api.Fields | null>(null)
   const [provider, setProvider] = useState<api.Provider | null>(null)
   const [nodes, setNodes] = useState<api.NodeInfo[]>([])
-  const [probedAt, setProbedAt] = useState('')
-  const [probedAtMs, setProbedAtMs] = useState(0)
+  const [probeCache] = useState<Record<string, ProbeSnapshot>>(loadProbeCache)
+  const initialProbeAt = latestCacheAt(probeCache)
+  const [probedAt, setProbedAt] = useState(() => (initialProbeAt ? formatStamp(initialProbeAt) : ''))
+  const [probedAtMs, setProbedAtMs] = useState(initialProbeAt)
   const [errors, setErrors] = useState<Partial<Record<Key, string>>>({})
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
@@ -248,6 +399,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const applying = useRef<{ from: string; controller: AbortController } | null>(null)
   const seenRuntime = useRef<string | undefined>(undefined)
   const seenVersion = useRef<string | undefined>(undefined)
+  const seenKernelPilot = useRef<boolean | null>(null)
   const pendingRuntime = useRef<string | undefined>(undefined)
   const acceptSavedEdits = useCallback((edits: api.FieldChange[]) => {
     savedRevision.current++
@@ -256,6 +408,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [nodesProbing, setNodesProbing] = useState(false)
   const [probeProgress, setProbeProgress] = useState<{ round: number; total: number } | null>(null)
   const [probingNode, setProbingNode] = useState<{ name: string; round: number; total: number } | null>(null)
+  const priorityExits = useRef<string[]>([])
+  useEffect(() => {
+    const names = new Set<string>()
+    if (status?.active) names.add(status.active)
+    for (const lane of status?.lanes ?? []) if (lane.exit) names.add(lane.exit)
+    priorityExits.current = [...names]
+  }, [status])
   const [logs, setLogs] = useState<{ level: string; text: string }[]>([])
   const [dns, setDns] = useState<api.DnsPanel | null>(null)
   const [dnsBusy, setDnsBusy] = useState(false)
@@ -263,9 +422,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const sample = useRef<{ t: number; down: number; up: number; runtime?: string; dropped?: boolean } | null>(null)
   const logNext = useRef(0)
   const pending = useRef(new Map<Key, Promise<void>>())
-  const measurements = useRef(new Map<string, {time:number, node:api.NodeInfo}>())
   const probeSequence = useRef(0)
   const probeInFlight = useRef<Promise<void> | null>(null)
+  const silentInFlight = useRef<Promise<void> | null>(null)
+  const lastSilentProbeAt = useRef(initialProbeAt)
   const lastGood = useRef(new Map<string, LastGoodNode>())
   const view = useRef<Key[]>(['status'])
 
@@ -276,10 +436,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const invalidateProbes = useCallback(() => {
     probeSequence.current++
     probeInFlight.current = null
+    silentInFlight.current = null
     setNodesProbing(false)
     setProbeProgress(null)
     setProbingNode(null)
   }, [])
+  const syncProbedStamp = useCallback(
+    (pilotMode: boolean) => {
+      const latest = latestCacheAt(probeCache, pilotMode)
+      setProbedAtMs(latest)
+      setProbedAt(latest ? formatStamp(latest) : '')
+    },
+    [probeCache],
+  )
+
   const loadKey = useCallback(async (k: Key) => {
     const generation = kernelGeneration.current
     try {
@@ -291,8 +461,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const runtimeChanged = Boolean(seenRuntime.current && s.runtime && s.runtime !== seenRuntime.current)
           const versionChanged = Boolean(seenVersion.current && s.version && seenVersion.current !== s.version)
           if (s.version) seenVersion.current = s.version
+          if (seenKernelPilot.current !== nextPilot) {
+            seenKernelPilot.current = nextPilot
+            syncProbedStamp(nextPilot)
+            lastSilentProbeAt.current = latestCacheAt(probeCache, nextPilot)
+          }
           if (nextPilot !== pilotRef.current || versionChanged || runtimeChanged) {
-            measurements.current.clear()
             pilotRef.current = nextPilot
             setPilot(nextPilot)
             kernelGeneration.current++
@@ -304,9 +478,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             setDomainsByAddress(new Map())
             setFields(null)
             setConnections([])
+            const listPilot = nextPilot
             const sequence = probeSequence.current
-            void api.listNodes().then(list => {
-              if (sequence === probeSequence.current && generation + 1 === kernelGeneration.current && !probeInFlight.current) setNodes(list ?? [])
+            const nextGeneration = kernelGeneration.current
+            syncProbedStamp(listPilot)
+            void api.listNodes().then((list) => {
+              if (sequence === probeSequence.current && nextGeneration === kernelGeneration.current && !probeInFlight.current) {
+                const items = list ?? []
+                setNodes(items.map((n) => applySnapshot(n, probeCache[probeKey(n, listPilot)], listPilot)))
+                if (items.some((n) => n.supported !== false && !probeCache[probeKey(n, listPilot)])) {
+                  lastSilentProbeAt.current = 0
+                }
+              }
             }).catch(() => {})
             setLogs([])
             logNext.current = 0
@@ -324,16 +507,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           if (runtimeChanged) {
             lastGood.current.clear()
-            setProbedAt('')
-            setProbedAtMs(0)
           }
           setSetupRequired(Boolean(s.setup_required))
           if (s.setup_required || s.offline) {
             setStatus(null)
             setOnline(false)
             lastGood.current.clear()
-            setProbedAt('')
-            setProbedAtMs(0)
             setRates({ down: 0, up: 0 })
             sample.current = null
             if (s.offline) setErrors((e) => ({ ...e, status: s.error ?? 'TsuLab 已停止' }))
@@ -505,13 +684,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const sequence = probeSequence.current
           const list = await api.listNodes()
           if (sequence === probeSequence.current && generation === kernelGeneration.current && !probeInFlight.current) {
-            setNodes(prev => {
-              const cached = new Map(prev.map(n => [n.name,n]))
-              return (list ?? []).map(n => {
+            const pilotMode = pilotRef.current
+            const items = list ?? []
+            setNodes((prev) => {
+              const cached = new Map(prev.map((n) => [n.name, n]))
+              return items.map((n) => {
                 const old = cached.get(n.name)
-                return old && old.id === n.id && old.transport === n.transport && n.supported !== false && old.probe ? {...n,ok:old.ok,rtt_ms:old.rtt_ms,probe:old.probe,method:old.method,timeout:old.timeout} : n
+                const base = old && old.id === n.id && old.transport === n.transport && n.supported !== false
+                  ? { ...old, ...n, measuring: false }
+                  : n
+                return applySnapshot(base, probeCache[probeKey(n, pilotMode)], pilotMode)
               })
             })
+            if (items.some((n) => n.supported !== false && !probeCache[probeKey(n, pilotMode)])) {
+              lastSilentProbeAt.current = 0
+            }
           }
           break
         }
@@ -523,8 +710,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (k === 'status') {
         setOnline(false)
         lastGood.current.clear()
-        setProbedAt('')
-        setProbedAtMs(0)
         setSetupRequired(false)
         setRates({ down: 0, up: 0 })
         sample.current = null
@@ -532,7 +717,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const message = '控制接口不可达或超时'
       setErrors((e) => (e[k] === message ? e : { ...e, [k]: message }))
     }
-  }, [clearError, invalidateProbes])
+  }, [clearError, invalidateProbes, probeCache, syncProbedStamp])
 
   const fetchKey = useCallback(async (k: Key, fresh = false) => {
     const generation = kernelGeneration.current
@@ -595,129 +780,170 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [runBusy, refresh])
 
 
-  const stampProbed = useCallback(() => {
-    const now = Date.now()
-    setProbedAt(new Date(now).toLocaleTimeString('zh-CN', { hour12: false }))
-    setProbedAtMs(now)
+  const stampProbed = useCallback((at = Date.now()) => {
+    setProbedAt(formatStamp(at))
+    setProbedAtMs(at)
   }, [])
 
   useEffect(() => invalidateProbes, [invalidateProbes])
 
-  const runProbe = useCallback(async (force = false, target?: string): Promise<void> => {
-    if (kernelChanging.current) return
-    if (probeInFlight.current && !force) return probeInFlight.current
-    if (force) {
-      invalidateProbes()
-      measurements.current.clear()
-      lastGood.current.clear()
-      setProbedAt('')
-      setProbedAtMs(0)
-    }
-    const sequence = ++probeSequence.current
-    const generation = kernelGeneration.current
-    const valid = () => sequence === probeSequence.current && generation === kernelGeneration.current
-    const run = (async () => {
-      try {
-        const list = await api.listNodes() ?? []
-        if (!valid()) return
-        setNodes(prev => {
-          const byName = new Map(prev.map(n => [n.name,n]))
-          return list.map(n => {
-            const old = byName.get(n.name)
-            const hit = n.id && measurements.current.get(n.id)
-            if (hit && !target && n.supported && Date.now()-hit.time < 300000) return {...hit.node,...n,ok:hit.node.ok,rtt_ms:hit.node.rtt_ms}
-            return !force && old && old.id === n.id && old.transport === n.transport && n.supported !== false ? { ...old, ...n, ok:old.ok, rtt_ms:old.rtt_ms } : n
-          })
-        })
-        if (!online || !list.length) return
-        if (target) setProbingNode({name:target,round:1,total:1})
-        else setNodesProbing(true)
-        if (pilotRef.current) {
-          const work = list.filter(n => n.supported).map((node,index) => ({node,index})).filter(({node})=> {
-            if (target) return node.name===target
-            const hit=node.id && measurements.current.get(node.id)
-            return !hit || Date.now()-hit.time >= 300000
-          })
-          let cursor = 0
-          let done = 0
-          const worker = async () => {
-            while(valid() && cursor < work.length) {
-              const {node,index} = work[cursor++]
-              setNodes(prev => prev.map(n => n.name===node.name && n.id===node.id ? {...n, measuring:true} : n))
-              let best: api.NodeInfo | undefined
-              let bestRtt = Infinity
-              let failure: api.NodeInfo | undefined
-              let reason = ''
-              for (let round=0; round<3 && valid(); round++) {
-                let result: api.NodeInfo
-                try {
-                  result = await api.probeLab(index, node.id)
-                } catch (e) {
-                  reason = e instanceof Error ? e.message : '控制接口不可用'
-                  break
-                }
-                if (!valid()) return
-                if (result?.name !== node.name) {
-                  failure = result
-                  reason = result?.reason ?? result?.error ?? '节点已变化'
-                  break
-                }
-                if (!result.ok) {
-                  failure = result
-                  reason = result.reason ?? result.error ?? (result.timeout ? '探测超时' : '连接失败')
-                  break
-                }
-                const ms = Math.max(1, Math.round(Number(result.rtt_ms ?? 0)))
-                if (ms < bestRtt) {
-                  bestRtt = ms
-                  best = {...result, rtt_ms: ms}
-                }
-              }
-              if (!valid()) return
-              let measured: api.NodeInfo
-              if (best) {
-                measured = finalizeNode({...node, ...best, ok:true, rtt_ms:bestRtt, reason:undefined},lastGood.current)
-              } else {
-                const base = failure ? {...node, ...failure, ok:false, rtt_ms:null} : {...node, ok:false, rtt_ms:null}
-                measured = finalizeNode({...base, reason:reason || base.reason || '探测失败'},lastGood.current)
-              }
-              if (node.id) {
-                if (measured.ok) measurements.current.set(node.id,{time:Date.now(),node:measured})
-                else measurements.current.delete(node.id)
-              }
-              setNodes(prev => prev.map(n => n.name===node.name && n.id===node.id ? measured : n))
-              if (!target) setProbeProgress({round:++done,total:work.length})
-            }
-          }
-          await Promise.all(Array.from({length:Math.min(8,work.length)},worker))
-          if (valid() && !target && list.some(n=>n.supported)) stampProbed()
-        } else {
-          const result = await api.probeNodes()
-          if (!valid() || !result.probed) return
-          const byName = new Map((result.nodes ?? []).map(n=>[n.name,n]))
-          const measured = list.map(n => {
-            const r = byName.get(n.name)
-            return r && n.supported !== false ? finalizeNode({...n,ok:r.ok,rtt_ms:r.ok?r.rtt_ms:null},lastGood.current) : n
-          })
-          setNodes(measured)
-          stampProbed()
+  const runProbe = useCallback(
+    async (force = false, target?: string, silent = false): Promise<void> => {
+      if (kernelChanging.current) return
+      if (silent) {
+        if (probeInFlight.current) return
+        if (silentInFlight.current) {
+          if (!force) return
+          probeSequence.current++
+          silentInFlight.current = null
         }
-      } catch {
-        if (valid()) notify('节点读取或探测失败', undefined, 'error')
-      } finally {
-        if (sequence === probeSequence.current) {
-          setNodesProbing(false)
-          setProbeProgress(null)
-          setProbingNode(null)
-          probeInFlight.current=null
+        lastSilentProbeAt.current = Date.now()
+      } else {
+        if (probeInFlight.current && !force && !target) return probeInFlight.current
+        if (silentInFlight.current) {
+          probeSequence.current++
+          silentInFlight.current = null
         }
       }
-    })()
-    probeInFlight.current=run
-    return run
-  }, [online, invalidateProbes, stampProbed])
-  const probeNodes = useCallback((force = false) => runProbe(force), [runProbe])
-  const probeNode = useCallback((name:string) => runProbe(false,pilotRef.current ? name : undefined), [runProbe])
+      const sequence = ++probeSequence.current
+      const generation = kernelGeneration.current
+      const valid = () => sequence === probeSequence.current && generation === kernelGeneration.current
+      const pilotMode = pilotRef.current
+      const snapshot = probeCache
+      const run = (async () => {
+        try {
+          const list = (await api.listNodes()) ?? []
+          if (!valid()) return
+          setNodes((prev) => {
+            const byName = new Map(prev.map((n) => [n.name, n]))
+            return list.map((n) => {
+              const old = byName.get(n.name)
+              const base =
+                old && old.id === n.id && old.transport === n.transport && n.supported !== false
+                  ? { ...old, ...n, measuring: false }
+                  : n
+              return applySnapshot(base, snapshot[probeKey(n, pilotMode)], pilotMode)
+            })
+          })
+          if (!online || !list.length) return
+          if (!silent) {
+            if (target) setProbingNode({ name: target, round: 1, total: 1 })
+            else setNodesProbing(true)
+          }
+          if (pilotMode) {
+            const now = Date.now()
+            const work = list
+              .map((node, index) => ({ node, index }))
+              .filter(({ node }) => node.supported)
+              .filter(({ node }) => {
+                if (target) return node.name === target
+                if (silent) {
+                  const cached = snapshot[probeKey(node, true)]
+                  return !cached || now - cached.at >= PROBE_TTL_MS
+                }
+                return true
+              })
+            if (silent && work.length > 1) {
+              const order = priorityExits.current
+              const rank = (name: string) => {
+                const i = order.indexOf(name)
+                return i < 0 ? 9999 : i
+              }
+              work.sort((a, b) => rank(a.node.name) - rank(b.node.name) || a.index - b.index)
+            }
+            let cursor = 0
+            let done = 0
+            const concurrency = Math.min(silent ? 5 : 3, work.length)
+            const worker = async () => {
+              while (valid() && cursor < work.length) {
+                const { node, index } = work[cursor++]
+                if (!silent) {
+                  setNodes((prev) => prev.map((n) => (n.name === node.name && n.id === node.id ? { ...n, measuring: true } : n)))
+                }
+                const rounds = target ? 3 : 1
+                const ping = await measureNodeMetric(node, index, 'ping', rounds, valid)
+                if (!valid()) return
+                const urltest = ping.ok
+                  ? await measureNodeMetric(node, index, 'urltest', rounds, valid)
+                  : { ok: false, ms: null, timeout: ping.timeout, error: ping.error ?? 'Ping 失败' }
+                if (!valid()) return
+                const at = Date.now()
+                const key = probeKey(node, true)
+                snapshot[key] = { ping, urltest, at }
+                persistProbeCache(snapshot)
+                const measured = applySnapshot({ ...node, measuring: false }, snapshot[key], true)
+                setNodes((prev) => prev.map((n) => (n.name === node.name && n.id === node.id ? measured : n)))
+                if (silent) stampProbed(at)
+                if (!target && !silent) setProbeProgress({ round: ++done, total: work.length })
+              }
+            }
+            await Promise.all(Array.from({ length: concurrency }, worker))
+            if (valid() && !target) {
+              if (work.length) stampProbed()
+              if (silent) lastSilentProbeAt.current = Date.now()
+            }
+          } else {
+            const result = await api.probeNodes()
+            if (!valid() || !result.probed) return
+            const byName = new Map((result.nodes ?? []).map((n) => [n.name, n]))
+            const at = Date.now()
+            const measured = list.map((n) => {
+              const r = byName.get(n.name)
+              if (!r || n.supported === false) return n
+              const node = finalizeNode(
+                { ...n, ok: r.ok, rtt_ms: r.ok ? r.rtt_ms : null, method: r.method, timeout: r.timeout, error: r.error },
+                lastGood.current,
+              )
+              const key = probeKey(n, false)
+              snapshot[key] = {
+                legacy: {
+                  ok: node.ok,
+                  ms: node.rtt_ms,
+                  probe: node.probe,
+                  last_ms: node.last_rtt_ms,
+                  timeout: node.timeout,
+                  error: node.error,
+                },
+                at,
+              }
+              return applySnapshot(node, snapshot[key], false)
+            })
+            persistProbeCache(snapshot)
+            setNodes(measured)
+            if (!target) {
+              stampProbed(at)
+              if (silent) lastSilentProbeAt.current = at
+            }
+          }
+        } catch {
+          if (valid() && !silent) notify('节点读取或探测失败', undefined, 'error')
+        } finally {
+          if (sequence === probeSequence.current) {
+            if (silent) {
+              silentInFlight.current = null
+            } else {
+              setNodesProbing(false)
+              setProbeProgress(null)
+              setProbingNode(null)
+              probeInFlight.current = null
+            }
+          }
+        }
+      })()
+      if (silent) silentInFlight.current = run
+      else probeInFlight.current = run
+      return run
+    },
+    [online, probeCache, stampProbed],
+  )
+  const probeNodes = useCallback((force = true, silent = false) => runProbe(force, undefined, silent), [runProbe])
+  const probeNode = useCallback((name: string) => runProbe(true, pilotRef.current ? name : undefined), [runProbe])
+  const maybeSilentProbe = useCallback(() => {
+    if (!online || kernelChanging.current) return
+    if (probeInFlight.current || silentInFlight.current) return
+    if (Date.now() - lastSilentProbeAt.current < PROBE_TTL_MS) return
+    void runProbe(false, undefined, true)
+  }, [online, runProbe])
 
   const setIntervalSec = useCallback((s: number) => {
     setIntervalSecState(s)
@@ -774,6 +1000,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (document.hidden) return
       const keys = new Set<Key>(['status', ...view.current.filter((key) => key !== 'connections' && key !== 'names' && key !== 'domains')])
       await Promise.all([...keys].map((key) => fetchKey(key)))
+      maybeSilentProbe()
     }
     let warmup: ReturnType<typeof setTimeout>
     const sampleSoon = () => {
@@ -795,7 +1022,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       clearTimeout(warmup)
       document.removeEventListener('visibilitychange', sampleSoon)
     }
-  }, [intervalSec, fetchKey])
+  }, [intervalSec, fetchKey, maybeSilentProbe])
 
   useEffect(() => {
     const tick = () => {

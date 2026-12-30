@@ -1,6 +1,6 @@
 import type { Conn, DnsDecision, DnsPanel, Fields, NodeInfo, Provider, SaveResult, Status } from './model'
 import { setLaneLabels } from './model'
-export type { Conn, DnsDecision, DnsPanel, Fields, NodeInfo, Provider, SaveResult, Status } from './model'
+export type { Conn, DnsDecision, DnsPanel, Fields, NodeInfo, ProbeResult, Provider, SaveResult, Status } from './model'
 export { GROUPS, groupLabel, isBuiltinDomain, validDomain } from './model'
 
 class RequestRejected extends Error {}
@@ -87,7 +87,9 @@ export async function readDevices(): Promise<HostDevice[]> {
 }
 
 export const readProvider = () => request<Provider>('provider')
-export const probeLab = (index: number, id?:string) => request<NodeInfo>(`nodes?probe=${index}${id ? `&id=${encodeURIComponent(id)}` : ""}`)
+export type ProbeMode = 'ping' | 'urltest'
+export const probeLab = (index: number, id?: string, mode?: ProbeMode) =>
+  request<NodeInfo>(`nodes?probe=${index}${id ? `&id=${encodeURIComponent(id)}` : ''}${mode ? `&mode=${mode}` : ''}`)
 export const listNodes = () => request<NodeInfo[] | null>('nodes?list=1')
 export const probeNodes = () => request<{ nodes: NodeInfo[] | null; probed: boolean }>('nodes?details=1')
 interface ApplyResponse {

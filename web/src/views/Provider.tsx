@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { LayoutGrid, List as ListIcon, Play, Plus, RefreshCw, Replace } from 'lucide-react'
 import { Dot, PageHead } from '@/components/chrome'
-import { Rtt, rttClass } from '@/components/dialogs'
+import { NodeLatencyPair, Rtt, nodeLatencyTone, rttClass } from '@/components/dialogs'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Empty, ListCard, ListFoot, ListHead } from '@/components/ui/card'
@@ -18,6 +18,7 @@ import { Input, Textarea } from '@/components/ui/input'
 import { Segmented } from '@/components/ui/segmented'
 import { Skeleton } from '@/components/ui/skeleton'
 import { api, notify, useStore } from '@/lib/store'
+import { hasLatencyPair, nodeLatencyMs, nodeUsable } from '@/lib/model'
 import { cn } from '@/lib/utils'
 import type { NodeInfo } from '@/lib/api'
 
@@ -33,7 +34,6 @@ function Stat({ label, children, hint }: { label: string; children: ReactNode; h
 
 type NodeView = 'list' | 'card'
 const NODE_VIEW_KEY = 'tsu.provider.nodeView'
-const NODE_PROBE_TTL_MS = 5 * 60_000
 
 function readNodeView(): NodeView {
   try {
@@ -46,13 +46,39 @@ function readNodeView(): NodeView {
 type NodeProbingState = { round: number; total: number } | null
 
 function probePending(node: NodeInfo, nodesProbed: boolean, probing: boolean, testing: NodeProbingState = null) {
-  return Boolean(testing) || (probing && nodesProbed && !node.ok && node.probe !== 'flaky')
+  if (testing || node.measuring) return true
+  return Boolean(probing && nodesProbed && !node.ok && node.probe !== 'flaky')
 }
 
-function probeDotTone(node: NodeInfo, nodesProbed: boolean, probing: boolean, testing: NodeProbingState = null): 'idle' | 'ok' | 'warn' | 'err' {
-  if (!nodesProbed || probePending(node, nodesProbed, probing, testing)) return 'idle'
+function probeDotTone(
+  node: NodeInfo,
+  nodesProbed: boolean,
+  probing: boolean,
+  testing: NodeProbingState = null,
+  pilot = false,
+): 'idle' | 'ok' | 'warn' | 'err' {
+  if (!nodesProbed || testing || node.measuring) return 'idle'
+  if (pilot && node.supported !== false) {
+    return hasLatencyPair(node) ? nodeLatencyTone(node) : 'idle'
+  }
+  if (probePending(node, nodesProbed, probing, testing)) return 'idle'
   if (node.probe === 'flaky') return 'warn'
   return node.ok ? 'ok' : 'err'
+}
+
+function dualStatus(node: NodeInfo, online: boolean, nodesProbed: boolean, testing: NodeProbingState = null) {
+  if (testing || node.measuring) {
+    return {
+      label: testing ? `测速中 ${testing.round}/${testing.total}…` : '测速中…',
+      tone: 'text-muted-foreground',
+    }
+  }
+  if (!nodesProbed) return { label: online ? '尚未探测' : '待启动', tone: 'text-faint' }
+  const tone = nodeLatencyTone(node)
+  if (tone === 'ok') return { label: '可用', tone: 'text-green' }
+  if (tone === 'warn') return { label: '仅 Ping 可达', tone: 'text-amber' }
+  if (tone === 'idle') return { label: '未检测', tone: 'text-faint' }
+  return { label: '未测通', tone: 'text-destructive/80' }
 }
 
 function ProbeReadout({
@@ -160,7 +186,6 @@ export function ProviderView() {
     probeProgress,
     probingNode,
     probedAt,
-    probedAtMs,
     restartNeedsAdmin,
   } = useStore()
   const [dialog, setDialog] = useState(false)
@@ -176,8 +201,7 @@ export function ProviderView() {
   const protocols = [...new Set(nodes.map(n => n.protocol ?? n.transport))]
   const visible = nodes.filter(n => (!protocol || !protocols.includes(protocol) || (n.protocol ?? n.transport) === protocol) && n.name.toLowerCase().includes(search.trim().toLowerCase()))
   if (sort === 'name') visible.sort((a,b)=>a.name.localeCompare(b.name))
-  if (sort === 'latency') visible.sort((a,b)=>(a.rtt_ms ?? Infinity)-(b.rtt_ms ?? Infinity))
-  const labLabel = (n: api.NodeInfo) => n.reason || (n.supported === false ? '参数不兼容' : n.measuring ? '检测中' : n.ok ? `${n.method ?? ''} ${n.rtt_ms} ms` : n.probe ? (n.timeout ? '超时' : '连接失败') : nodesProbing ? '等待检测' : '未检测')
+  if (sort === 'latency') visible.sort((a,b)=>(nodeLatencyMs(a) ?? Infinity)-(nodeLatencyMs(b) ?? Infinity))
 
   const choose = async (node:api.NodeInfo) => {
     try {
@@ -204,17 +228,18 @@ export function ProviderView() {
     }
   }
 
-  useEffect(() => {
-    if (!nodesProbed || Date.now() - probedAtMs > NODE_PROBE_TTL_MS) void probeNodes()
-  }, [online, nodesProbed, probedAtMs, probeNodes, pilot])
-
   const stats = useMemo(() => {
-    const ok = nodes.filter((n) => n.ok && n.rtt_ms != null)
-    const flaky = nodes.filter((n) => !n.ok && n.probe === 'flaky').length
-    const bad = nodes.filter(n => n.probe === 'down').length
-    const avg = ok.length ? Math.round(ok.reduce((a, n) => a + (n.rtt_ms ?? 0), 0) / ok.length) : null
-    return { ok: ok.length, flaky, bad, avg }
-  }, [nodes])
+    const usable = nodes.filter((n) => n.supported !== false && nodeUsable(n))
+    const warn = pilot
+      ? nodes.filter((n) => n.supported !== false && hasLatencyPair(n) && !nodeUsable(n) && Boolean(n.ping?.ok)).length
+      : 0
+    const flaky = nodes.filter((n) => !nodeUsable(n) && n.probe === 'flaky').length
+    const bad = pilot
+      ? nodes.filter((n) => n.supported !== false && hasLatencyPair(n) && !nodeUsable(n) && !n.ping?.ok).length
+      : nodes.filter((n) => n.probe === 'down').length
+    const avg = usable.length ? Math.round(usable.reduce((a, n) => a + (nodeLatencyMs(n) ?? 0), 0) / usable.length) : null
+    return { ok: usable.length, warn, flaky, bad, avg }
+  }, [nodes, pilot])
 
   const valid = (s: string) => (s.startsWith('https://') || s.startsWith('http://')) && !/\s/.test(s) && s.length <= 4096
 
@@ -228,7 +253,7 @@ export function ProviderView() {
       setDialog(false)
       setUrl('')
       await refresh(['provider', 'status'])
-      void probeNodes(true)
+      void probeNodes(true, true)
     } catch (e) {
       notify('操作失败', e instanceof Error ? e.message : undefined, 'error')
     }
@@ -239,7 +264,7 @@ export function ProviderView() {
       const r = await runBusy(() => api.subscribe(''))
       notifyNodeSaved(r.nodes == null ? '已保存订阅' : `已保存 ${r.nodes} 个订阅节点`, r)
       await refresh(['provider'])
-      void probeNodes(true)
+      void probeNodes(true, true)
     } catch (e) {
       notify('操作失败', e instanceof Error ? e.message : undefined, 'error')
     }
@@ -258,7 +283,7 @@ export function ProviderView() {
       setNodeDialog(false)
       setNodeUri('')
       await refresh(['provider', 'status'])
-      void probeNodes(true)
+      void probeNodes(true, true)
     } catch (e) {
       const message = e instanceof Error ? e.message : '添加节点失败'
       setNodeError(message)
@@ -297,13 +322,14 @@ export function ProviderView() {
         : nodesProbed
           ? [
               `${stats.ok} 可用`,
+              stats.warn > 0 ? `${stats.warn} 仅 Ping 可达` : '',
               stats.flaky > 0 ? `${stats.flaky} 波动` : '',
               stats.bad > 0 ? `${stats.bad} 未测通` : '',
               `探测于 ${probedAt}`,
             ]
               .filter(Boolean)
               .join(' · ')
-          : '进入页面自动探测，5 分钟内复用最近结果'
+          : '后台定时静默探测，5 分钟内复用最近结果'
   const probingLabel = nodesProbing
     ? probeProgress
       ? `${probeProgress.round}/${probeProgress.total}…`
@@ -460,10 +486,10 @@ export function ProviderView() {
           )
         ) : nodeView === 'list' ? (
           <div>
-            <div className="hidden grid-cols-[minmax(0,1fr)_72px_160px_32px] items-center gap-3 border-b border-line-2 bg-card-2/60 px-3.5 py-1.5 text-[10.5px] font-medium tracking-[.04em] text-faint sm:grid">
+            <div className="hidden grid-cols-[minmax(0,1fr)_72px_230px_32px] items-center gap-3 border-b border-line-2 bg-card-2/60 px-3.5 py-1.5 text-[10.5px] font-medium tracking-[.04em] text-faint sm:grid">
               <span>节点</span>
               <span className="text-center">传输</span>
-              <span className="text-right">延迟 / 状态</span>
+              <span className="text-right">{pilot ? 'Ping / URLTest / 状态' : '延迟 / 状态'}</span>
               <span className="text-center">测试</span>
             </div>
             {visible.map((n) => {
@@ -475,7 +501,7 @@ export function ProviderView() {
                   className="flex min-h-[44px] items-center gap-3 border-b border-line-2 px-3.5 py-2 text-[12.5px] transition-colors last:border-0 hover:bg-card-2"
                 >
                   <span className="flex min-w-0 flex-1 items-center gap-2.5">
-                    <Dot tone={probeDotTone(n, nodesProbed, nodesProbing, testing)} />
+                    <Dot tone={probeDotTone(n, nodesProbed, nodesProbing, testing, pilot)} />
                     <span
                       className={cn('truncate', nodesProbed && n.ok ? 'font-medium text-foreground' : 'text-muted-foreground')}
                       title={n.name}
@@ -485,8 +511,17 @@ export function ProviderView() {
                   </span>
                   {selection(n)}
                   <Badge plain>{n.protocol ?? n.transport} · {n.subscribed ? '订阅' : '手动'}</Badge>
-                  <span className="flex shrink-0 justify-end text-right sm:w-[160px]">
-                    {pilot || n.supported === false ? <span className="text-xs text-muted-foreground">{labLabel(n)}</span> : <ProbeReadout node={n} online={online} nodesProbed={nodesProbed} probing={nodesProbing} testing={testing} />}
+                  <span className="flex shrink-0 justify-end text-right sm:w-[230px]">
+                    {n.supported === false ? (
+                      <span className="text-xs text-muted-foreground">{n.reason || '参数不兼容'}</span>
+                    ) : pilot ? (
+                      <span className="inline-flex items-center gap-1.5">
+                        {(testing || n.measuring) && <RefreshCw className="size-3 animate-spin text-faint" />}
+                        <NodeLatencyPair node={n} />
+                      </span>
+                    ) : (
+                      <ProbeReadout node={n} online={online} nodesProbed={nodesProbed} probing={nodesProbing} testing={testing} />
+                    )}
                   </span>
                   <span className="flex w-8 shrink-0 justify-center">
                     <Button
@@ -494,7 +529,7 @@ export function ProviderView() {
                       size="icon-sm"
                       hidden={!pilot} disabled={testDisabled}
                       onClick={() => void probeNode(n.name)}
-                      title="测试此节点"
+                      title="测试此节点（Ping / URLTest）"
                       aria-label={`测试节点 ${n.name}`}
                     >
                       <RefreshCw className={cn('size-3.5', testing && 'animate-spin')} />
@@ -509,23 +544,36 @@ export function ProviderView() {
             {visible.map((n) => {
               const testing = probingNode?.name === n.name ? probingNode : null
               const testDisabled = !online || n.supported === false || nodesProbing || probingNode !== null
-              const status = pilot || n.supported === false ? { label: labLabel(n), tone: 'text-muted-foreground' } : cardStatus(n, online, nodesProbed, nodesProbing, testing)
+              const dual = pilot && n.supported !== false
+              const status = n.supported === false
+                ? { label: n.reason || '参数不兼容', tone: 'text-muted-foreground' }
+                : dual
+                  ? dualStatus(n, online, nodesProbed, testing)
+                  : cardStatus(n, online, nodesProbed, nodesProbing, testing)
+              const tone = dual ? nodeLatencyTone(n) : null
+              const pending = probePending(n, nodesProbed, nodesProbing, testing)
               return (
                 <div
                   key={n.name}
                   className={cn(
                     'flex min-w-0 flex-col gap-2.5 rounded-lg border border-l-2 border-line-2 bg-card-2 px-3 py-2.5 transition-colors hover:bg-card',
-                    !nodesProbed || probePending(n, nodesProbed, nodesProbing)
+                    !nodesProbed || pending || (dual && tone === 'idle')
                       ? 'border-l-line'
-                      : n.probe === 'flaky'
-                        ? 'border-l-amber'
-                        : n.ok
+                      : dual
+                        ? tone === 'ok'
                           ? 'border-l-green'
-                          : 'border-l-destructive',
+                          : tone === 'warn'
+                            ? 'border-l-amber'
+                            : 'border-l-destructive'
+                        : n.probe === 'flaky'
+                          ? 'border-l-amber'
+                          : n.ok
+                            ? 'border-l-green'
+                            : 'border-l-destructive',
                   )}
                 >
                   <div className="flex min-w-0 items-center gap-2">
-                    <Dot tone={probeDotTone(n, nodesProbed, nodesProbing, testing)} />
+                    <Dot tone={probeDotTone(n, nodesProbed, nodesProbing, testing, pilot)} />
                     <span
                       className={cn(
                         'min-w-0 flex-1 truncate text-[13px]',
@@ -543,13 +591,20 @@ export function ProviderView() {
                     </span>
                     <span className="flex shrink-0 items-center gap-1">
                       {selection(n)}
-                      {!pilot && n.supported !== false && <CardReadout node={n} nodesProbed={nodesProbed} probing={nodesProbing} testing={testing} />}
+                      {dual ? (
+                        <span className="inline-flex items-center gap-1">
+                          {(testing || n.measuring) && <RefreshCw className="size-3 animate-spin text-faint" />}
+                          <NodeLatencyPair node={n} />
+                        </span>
+                      ) : (
+                        n.supported !== false && <CardReadout node={n} nodesProbed={nodesProbed} probing={nodesProbing} testing={testing} />
+                      )}
                       <Button
                         variant="ghost"
                         size="icon-sm"
                         hidden={!pilot} disabled={testDisabled}
                         onClick={() => void probeNode(n.name)}
-                        title="测试此节点"
+                        title="测试此节点（Ping / URLTest）"
                         aria-label={`测试节点 ${n.name}`}
                       >
                         <RefreshCw className={cn('size-3.5', testing && 'animate-spin')} />
@@ -564,7 +619,7 @@ export function ProviderView() {
 
         <ListFoot>
           {pilot
-            ? '延迟由 TsuLab 协议握手探测测得：经所选节点完成代理握手并连接目标，每个节点最多测 3 次取最快值。'
+            ? 'Ping 为 TCP 建连延迟，URLTest 为经节点访问 gstatic 204 的 HTTPS 延迟；延迟由后台静默探测定时刷新，切换节点不会触发测试。'
             : online
               ? '延迟来自内核批量握手探测。'
               : '内核离线时显示本地 yamabiko.toml 中的节点与订阅；启动内核后自动进行握手探测。'}

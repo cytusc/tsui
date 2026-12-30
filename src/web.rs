@@ -713,6 +713,7 @@ fn get(
         return crate::tray::pilot_probe(
             index.parse().map_err(|_| "无效节点")?,
             query(url, "id").as_deref(),
+            query(url, "mode").as_deref(),
         );
     }
     #[cfg(windows)]

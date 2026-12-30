@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Activity, ArrowDownUp, Gauge, Network, Route as RouteIcon, Satellite } from 'lucide-react'
-import { NodePicker, PreviewDialog, Rtt } from '@/components/dialogs'
+import { NodeLatencyPair, NodePicker, PreviewDialog, Rtt } from '@/components/dialogs'
 import { Dot, PageHead, PillSelect } from '@/components/chrome'
 import { TrafficCard } from '@/components/traffic-card'
 import { Badge } from '@/components/ui/badge'
@@ -10,6 +10,7 @@ import { Segmented } from '@/components/ui/segmented'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { api, bytesShort, notify, useStore } from '@/lib/store'
+import { hasLatencyPair } from '@/lib/model'
 import { sortLanesByGroupOrder } from '@/lib/group-order'
 import { STRATEGY_DESC, STRATEGY_LABEL } from '@/lib/strategy'
 import { cn } from '@/lib/utils'
@@ -41,7 +42,7 @@ function Stat({ icon, label, value, hint }: { icon: ReactNode; label: ReactNode;
 }
 
 export function Overview({ onLocateRule }: { onLocateRule: (target?: LocateTarget) => void }) {
-  const { status, fields, nodes, busy, runBusy, refresh, savedEdits, acceptSavedEdits, restartNeedsAdmin, lastUpdated, nodesProbing, probeNodes, gatewayMode, gatewayTools, events, logs, errors } = useStore()
+  const { status, fields, nodes, busy, runBusy, refresh, savedEdits, acceptSavedEdits, restartNeedsAdmin, lastUpdated, nodesProbing, probeNodes, gatewayMode, gatewayTools, events, logs, errors, pilot } = useStore()
   const [picker, setPicker] = useState<string | null | false>(false)
   const [preview, setPreview] = useState(false)
   const [applying, setApplying] = useState<Partial<Record<'gateway_enabled' | 'china_direct', boolean>>>({})
@@ -67,6 +68,7 @@ export function Overview({ onLocateRule }: { onLocateRule: (target?: LocateTarge
   }, [status, lanes.length])
 
   const measured = useMemo(() => new Map(nodes.map((n) => [n.name, n.rtt_ms])), [nodes])
+  const nodeByName = useMemo(() => new Map(nodes.map((n) => [n.name, n])), [nodes])
   const totalConns = lanes.reduce((a, l) => a + l.connections, 0)
   const recentRecords = gatewayTools
     ? events.slice(-4).reverse().map(({ time, text }) => ({ label: time, text, tone: 'muted' as const }))
@@ -202,8 +204,11 @@ export function Overview({ onLocateRule }: { onLocateRule: (target?: LocateTarge
               lanes.map((lane) => {
                 const strategy = api.getStrategy(lane.name)
                 const nodeMeasured = measured.get(lane.exit)
+                const exitNode = nodeByName.get(lane.exit)
                 const delay = lane.starting ? (
                   <span className="inline-flex items-center gap-1.5 text-xs text-amber"><Dot tone="warn" className="animate-pulse-dot" /> 握手中</span>
+                ) : pilot && exitNode && hasLatencyPair(exitNode) ? (
+                  <NodeLatencyPair node={exitNode} />
                 ) : lane.rtt_ms != null ? (
                   <Rtt ms={lane.rtt_ms} />
                 ) : nodeMeasured != null ? (
@@ -255,7 +260,7 @@ export function Overview({ onLocateRule }: { onLocateRule: (target?: LocateTarge
                         title={`切换出口节点：${lane.exit}`}
                         className="w-[190px] max-sm:w-[116px]"
                       />
-                      <span className="hidden w-[70px] justify-end text-right sm:flex">{delay}</span>
+                      <span className={cn('hidden justify-end text-right sm:flex', pilot ? 'w-[150px]' : 'w-[70px]')}>{delay}</span>
                     </div>
                   </div>
                 )
@@ -268,7 +273,7 @@ export function Overview({ onLocateRule }: { onLocateRule: (target?: LocateTarge
                 <span><b className="font-medium text-fg-2">自动选择</b> 连续两次探测都更快（快 30ms 且 20% 以上）才切换</span>
                 <span><b className="font-medium text-fg-2">故障转移</b> 首选失效时切最快可用节点，恢复后切回</span>
               </div>
-              <span className="flex-1 text-[11px] text-faint">延迟优先显示内核握手 RTT，标「测」的为 3 次节点握手探测取最优结果</span>
+              <span className="flex-1 text-[11px] text-faint">延迟取自后台静默探测（Ping 为 TCP 建连，URLTest 为经节点访问 gstatic 204），标「测」的为最近一次节点探测结果</span>
               <span className="font-mono text-[11px]">{lastUpdated ? `更新于 ${lastUpdated}` : ''}</span>
             </ListFoot>
           </ListCard>

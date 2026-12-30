@@ -170,6 +170,14 @@ export interface Provider {
 
 export type NodeProbeState = 'ok' | 'flaky' | 'down'
 
+/** 单项延迟探测结果（TsuLab 双指标模式使用）。 */
+export interface ProbeResult {
+  ok: boolean
+  ms: number | null
+  timeout?: boolean
+  error?: string | null
+}
+
 export interface NodeInfo {
   id?: string
   supported?: boolean
@@ -184,6 +192,12 @@ export interface NodeInfo {
   transport: string
   ok: boolean
   rtt_ms: number | null
+  /** 最近一次 Ping（TCP 建连）探测结果。 */
+  ping?: ProbeResult | null
+  /** 最近一次 URLTest（经节点访问 gstatic 204）探测结果。 */
+  urltest?: ProbeResult | null
+  /** 最近一次探测时间（毫秒时间戳）。 */
+  probe_at?: number
   /** 前端会话内的探测状态：波动表示本轮 3 次均未测通但保留上次成功结果。 */
   probe?: NodeProbeState
   /** 波动节点最近一次成功的 RTT。 */
@@ -409,4 +423,22 @@ export interface SaveResult {
   applying?: boolean
   /** 新建分流组后返回实际写入配置的 lane id（中文组名会生成稳定的 ASCII id）。 */
   id?: string
+}
+
+export function hasLatencyPair(node: NodeInfo): boolean {
+  return node.ping != null || node.urltest != null
+}
+
+/** 是否可端到端使用：优先看 URLTest，其次 Ping，兼容单指标内核的 ok。 */
+export function nodeUsable(node: NodeInfo): boolean {
+  if (node.urltest) return node.urltest.ok
+  if (node.ping) return node.ping.ok
+  return node.ok
+}
+
+/** 用于排序/概览的主延迟：优先 URLTest，其次 Ping。 */
+export function nodeLatencyMs(node: NodeInfo): number | null {
+  if (node.urltest?.ok && node.urltest.ms != null) return node.urltest.ms
+  if (node.ping?.ok && node.ping.ms != null) return node.ping.ms
+  return node.rtt_ms
 }

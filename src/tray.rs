@@ -1132,8 +1132,12 @@ pub(crate) fn pilot_selected() -> bool {
     SHARED.get().is_some_and(pilot::selected)
 }
 
-pub(crate) fn pilot_probe(index: usize, id: Option<&str>) -> Result<Value, String> {
-    pilot::probe(SHARED.get().ok_or("TsuLab 未运行")?, index, id)
+pub(crate) fn pilot_probe(
+    index: usize,
+    id: Option<&str>,
+    mode: Option<&str>,
+) -> Result<Value, String> {
+    pilot::probe(SHARED.get().ok_or("TsuLab 未运行")?, index, id, mode)
 }
 
 pub(crate) fn pilot_get(route: &str, url: &str) -> Option<Result<Value, String>> {

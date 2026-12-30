@@ -9,7 +9,7 @@ import {
   type RefObject,
 } from 'react'
 import { ArrowUpDown, ChevronDown, ChevronRight, ChevronUp, GripVertical, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
-import { ConfirmDialog, NodePicker, Rtt } from '@/components/dialogs'
+import { ConfirmDialog, NodeLatencyPair, NodePicker, Rtt } from '@/components/dialogs'
 import { Dot, PageHead, PillSelect } from '@/components/chrome'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -138,7 +138,7 @@ interface RemoveTarget {
 }
 
 export function Rules({ locate, onLocated }: { locate: LocateTarget | null; onLocated: () => void }) {
-  const { fields, status, busy, runBusy, refresh, gatewayTools, localConfig, pilot } = useStore()
+  const { fields, status, nodes, busy, runBusy, refresh, gatewayTools, localConfig, pilot } = useStore()
   const [selected, setSelected] = useState('google')
   const [highlight, setHighlight] = useState<string | null>(null)
   const [pickerFor, setPickerFor] = useState<string | null | false>(false)
@@ -277,6 +277,7 @@ export function Rules({ locate, onLocated }: { locate: LocateTarget | null; onLo
 
   const strategy = isLane ? (api.getStrategy(selected) as Strategy) : 'manual'
   const laneExit = isLane ? (st?.exit ?? fields.lanes[selected] ?? fields.active) : ''
+  const exitNode = isLane ? nodes.find((n) => n.name === laneExit) : undefined
 
   const saveChina = async (v: boolean) => {
     setChina(v)
@@ -645,6 +646,12 @@ export function Rules({ locate, onLocated }: { locate: LocateTarget | null; onLo
                   />
                   {st?.starting ? (
                     <span className="ml-2 inline-flex items-center gap-1 text-[11.5px] text-amber"><Dot tone="warn" className="animate-pulse-dot" /> 握手中</span>
+                  ) : pilot ? (
+                    exitNode ? (
+                      <span className="ml-2 inline-flex align-middle"><NodeLatencyPair node={exitNode} /></span>
+                    ) : st?.rtt_ms != null ? (
+                      <span className="ml-2 inline-flex align-middle"><Rtt ms={st.rtt_ms} /></span>
+                    ) : null
                   ) : st?.rtt_ms != null ? (
                     <span className="ml-2 inline-flex align-middle"><Rtt ms={st.rtt_ms} /></span>
                   ) : null}

@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/input'
 import { Segmented } from '@/components/ui/segmented'
 import { Dot } from '@/components/chrome'
 import { api, notify, useStore } from '@/lib/store'
+import { hasLatencyPair, nodeLatencyMs, nodeUsable } from '@/lib/model'
 import { cn } from '@/lib/utils'
 import { STRATEGY_DESC, STRATEGY_LABEL, STRATEGYS, type Strategy } from '@/lib/strategy'
 
@@ -57,12 +58,57 @@ export function Rtt({ ms, measured }: { ms: number | null; measured?: boolean })
   return (
     <span
       className={cn('inline-flex items-center gap-1.5 whitespace-nowrap font-mono text-xs tabular-nums', rttClass(ms))}
-      title={measured ? '3 次节点握手探测取最优（测）' : '内核握手 RTT'}
+      title={measured ? '最近一次节点探测值' : '内核握手 RTT'}
     >
       <Dot tone={tone === 'good' ? 'ok' : tone === 'mid' ? 'warn' : 'err'} />
       {measured && <span className="text-[10px] text-faint">测</span>}
       {ms}
       <span className="text-[10px] opacity-80">ms</span>
+    </span>
+  )
+}
+
+function metricReadout(value: api.NodeInfo['ping']) {
+  if (!value) return { text: '—', className: 'text-faint', unit: false, title: '尚未探测' }
+  if (value.ok && value.ms != null) {
+    return { text: `${value.ms}`, className: rttClass(value.ms), unit: true, title: '' }
+  }
+  return {
+    text: value.timeout ? '超时' : '失败',
+    className: 'text-destructive/80',
+    unit: false,
+    title: value.error ?? '',
+  }
+}
+
+export function nodeLatencyTone(node: api.NodeInfo): 'ok' | 'warn' | 'err' | 'idle' {
+  if (!hasLatencyPair(node)) return 'idle'
+  if (node.urltest) return node.urltest.ok ? 'ok' : node.ping?.ok ? 'warn' : 'err'
+  return node.ping?.ok ? 'ok' : 'err'
+}
+
+/** TsuLab 双指标延迟：Ping（TCP 建连）与 URLTest（经节点访问 gstatic 204）。 */
+export function NodeLatencyPair({ node }: { node: api.NodeInfo }) {
+  const ping = metricReadout(node.ping)
+  const url = metricReadout(node.urltest)
+  return (
+    <span className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap font-mono text-[11px] tabular-nums">
+      <span
+        className="inline-flex items-center gap-1"
+        title={`Ping：TCP 建连延迟${ping.title ? `（${ping.title}）` : ''}`}
+      >
+        <span className="font-sans text-[10px] text-muted-foreground">Ping</span>
+        <span className={ping.className}>{ping.text}</span>
+        {ping.unit && <span className="text-[9.5px] text-faint">ms</span>}
+      </span>
+      <span
+        className="inline-flex items-center gap-1"
+        title={`URLTest：经节点访问 gstatic 204 的 HTTPS 延迟${url.title ? `（${url.title}）` : ''}`}
+      >
+        <span className="font-sans text-[10px] text-muted-foreground">URLTest</span>
+        <span className={url.className}>{url.text}</span>
+        {url.unit && <span className="text-[9.5px] text-faint">ms</span>}
+      </span>
     </span>
   )
 }
@@ -93,9 +139,8 @@ export function NodePicker({
       setQuery('')
       setRegion('all')
       setSwitching(null)
-      if (!nodesProbed) void probeNodes()
     }
-  }, [open, nodesProbed, probeNodes])
+  }, [open])
 
   const runtimeExits = status?.exits ? new Set(status.exits) : null
   const current = lane
@@ -120,8 +165,10 @@ export function NodePicker({
         (!q || `${n.name} ${n.transport}`.toLowerCase().includes(q)),
     )
     return [...filtered].sort((a, b) => {
-      if (a.ok !== b.ok) return a.ok ? -1 : 1
-      return (a.rtt_ms ?? 9999) - (b.rtt_ms ?? 9999)
+      const ua = nodeUsable(a)
+      const ub = nodeUsable(b)
+      if (ua !== ub) return ua ? -1 : 1
+      return (nodeLatencyMs(a) ?? 9999) - (nodeLatencyMs(b) ?? 9999)
     })
   }, [nodes, query, region])
 
@@ -164,7 +211,7 @@ export function NodePicker({
       <DialogContent className="w-[min(540px,calc(100vw-32px))]">
         <DialogHeader>
           <DialogTitle>{pilot ? 'TsuLab · 选择节点' : lane ? `${laneName} · 选择出口` : '漏网之鱼 · 选择默认出口'}</DialogTitle>
-          <DialogDescription>当前 {current ?? '—'} · {pilot ? '兼容节点可直接切换；延迟为协议握手探测值，每节点最多测 3 次取最快。' : '点击节点立即切换；延迟标「测」为最近一次节点探测值。'}</DialogDescription>
+          <DialogDescription>当前 {current ?? '—'} · {pilot ? '兼容节点可直接切换；延迟取自后台最近一次静默探测（Ping 为 TCP 建连，URLTest 为经节点访问 gstatic 204），切换不会触发测试。' : '点击节点立即切换；延迟标「测」为最近一次节点探测值。'}</DialogDescription>
         </DialogHeader>
         <DialogBody>
           {lane && gatewayTools && (
@@ -246,6 +293,18 @@ export function NodePicker({
               const testing = probingNode?.name === n.name ? probingNode : null
               const testDisabled = !online || nodesProbing || probingNode !== null
               const disabled = !usable || busy || isCurrent || (lane !== null && strategy !== 'manual')
+              const latencyTone = pilot && n.supported !== false ? nodeLatencyTone(n) : null
+              const dotTone = !nodesProbed
+                ? 'idle'
+                : latencyTone && latencyTone !== 'idle'
+                  ? latencyTone
+                  : n.ok
+                    ? isLoaded
+                      ? 'ok'
+                      : 'warn'
+                    : latencyTone === null
+                      ? 'err'
+                      : 'idle'
               return (
                 <div key={n.name} className="flex items-center gap-1">
                   <button
@@ -260,12 +319,27 @@ export function NodePicker({
                       disabled ? 'cursor-default' : '',
                     )}
                   >
-                    <Dot tone={!nodesProbed ? 'idle' : n.ok ? (isLoaded ? 'ok' : 'warn') : 'err'} />
+                    <Dot tone={dotTone} />
                     <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap font-medium">{n.name}</span>
                     <Badge plain className="hidden sm:inline-flex">{n.protocol ?? n.transport}</Badge>
                     {testing ? (
                       <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-muted-foreground">
                         <RefreshCw className="size-3 animate-spin" /> 测速中 {testing.round}/{testing.total}…
+                      </span>
+                    ) : n.reason || n.supported === false ? (
+                      <span>{n.reason || '参数不兼容'}</span>
+                    ) : pilot ? (
+                      <span className="inline-flex shrink-0 items-center gap-2">
+                        <NodeLatencyPair node={n} />
+                        {isCurrent ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-primary">
+                            <Check className="size-3.5" /> 使用中
+                          </span>
+                        ) : isSwitching ? (
+                          <span className="text-[11px] text-muted-foreground">切换中…</span>
+                        ) : !isLoaded ? (
+                          <span className="text-[11px] text-amber">重启后可用</span>
+                        ) : null}
                       </span>
                     ) : isCurrent ? (
                       <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-primary">
@@ -273,10 +347,6 @@ export function NodePicker({
                       </span>
                     ) : isSwitching ? (
                       <span className="shrink-0 text-[11.5px] text-muted-foreground">切换中…</span>
-                    ) : n.reason || n.supported === false ? (
-                      <span>{n.reason || '参数不兼容'}</span>
-                    ) : pilot && !n.ok ? (
-                      <span>{n.measuring ? '检测中' : n.probe ? (n.timeout ? '超时' : '连接失败') : '未检测'}</span>
                     ) : !isLoaded ? (
                       <span className="shrink-0 text-[11.5px] text-amber">重启后可用</span>
                     ) : !nodesProbed && !n.ok ? (
@@ -293,7 +363,7 @@ export function NodePicker({
                     hidden={!pilot}
                     disabled={n.supported === false || testDisabled}
                     onClick={() => void probeNode(n.name)}
-                    title="测试此节点"
+                    title="测试此节点（Ping / URLTest）"
                     aria-label={`测试节点 ${n.name}`}
                   >
                     <RefreshCw className={cn('size-3.5', testing && 'animate-spin')} />
