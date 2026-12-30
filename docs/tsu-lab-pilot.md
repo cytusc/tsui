@@ -1,10 +1,14 @@
-# Windows 实验性第三内核 TsuLab
+# Windows 第三内核 TsuLab 候选
 
 TSUI 的两个 Yamabiko 渠道继续共用 `yamabiko.exe`、`yamabiko.toml` 和原控制 API。官方稳定版的标识为 `official`，来源为 `AFK-in-RL/yamabiko`。自编译性能版的标识为 `custom`，来源为 `cytusc/yamabiko`。两条渠道有独立的缓存与版本校验，Windows 正式 ZIP 依旧默认提供官方稳定版。已有安装继续使用磁盘上的 Yamabiko 版本。Linux 网关及独立服务沿用各自的安装默认值。
 
-## 使用本地侧载
+## 获取候选内核
 
-1. 把已验证来源的 Windows x64 `tsu-lab.exe` 放到 `tsubasa-tui.exe` 同目录。TsuLab 标识为 `tsu-lab`，由面板用 `--version` 读取其版本。本轮使用 0.1.0 试点候选。
+Windows 候选包可在 TSUI 构建目录设置 `TSULAB_ZIP` 指向已验收的 `tsu-lab-0.1.4-windows-x64.zip`，再通过现有 `xtask windows` 打包。打包器校验固定 SHA-256 和 x64 EXE，并附带 TsuLab 及 meow-proxy 的许可。也可使用同一候选包手动侧载。未提供 ZIP 时，现有 Windows 打包方式继续可用。
+
+## 运行与切换
+
+1. 使用包含 `tsu-lab.exe` 的 TSUI 候选目录，或将已校验的 TsuLab EXE 放到 `tsubasa-tui.exe` 同目录。面板使用 `--version` 显示版本。
 2. 先在独立安装的 `yamabiko.toml` 中准备 `mode = "proxy"`、回环 `socks-listen` 和至少一条可用的基础 `tsubasa://` 节点。默认 TUN 配置需要由用户主动改为代理模式。配置中的 `socks-listen` 可省略，TsuLab 此时使用 `127.0.0.1:19360`。
 3. 可从普通权限终端运行 `tsubasa-tui.exe --local-pilot --config <绝对配置路径> tray <已构建的 Web 目录> <回环面板端口>`。TSUI 在已选 TsuLab 的后续启动中也会使用普通启动路径。`--local-pilot` 控制此次托盘启动方式，内核选择仍需用户操作。
 4. 在托盘菜单或 Web「设置 → 内核管理」里选择「TsuLab（Rust · 实验性）」。读取「概览」中的实际出口、监听、活动连接和累计流量。点击「选择节点」切换已加载的兼容节点。`--check` 和管理接口就绪只证明配置与本地监听通过。
@@ -14,13 +18,13 @@ TSUI 的两个 Yamabiko 渠道继续共用 `yamabiko.exe`、`yamabiko.toml` 和�
 
 TsuLab 选择与活动节点保存在原配置旁的 `<配置名>.tsui-kernel.json`。旧配置缺省继续沿用现有 Yamabiko 规则。Rust 适配器在当前用户临时目录生成 `mode`、`socks-listen`、`control`、`nodes`、`active`，通过 `--config <绝对路径> --check` 预检。它在独立回环端口建立控制服务，并在生成配置的句柄关闭后删除临时文件。Yamabiko 的两条渠道保留原有共享格式和切换机制。TSUI 保留完整原始节点集合和订阅快照，Rust 仅加载受支持投影。Rust 订阅修改复用面板现有离线解析逻辑，预检并启动通过后才保存新快照。
 
-TsuLab 仅启用基础 Tsubasa 的 TCP 目标流。该流在线路上使用普通 UDP，`transport=tcp`、FakeTCP、混淆、伪装和中继链均不在试点内。选择器标识当前内核不支持的节点。同名节点按端点消歧，同名且同端点的歧义项不会进入可用投影。选中节点从新订阅消失时，面板报告配置错误并继续运行原快照。
+TsuLab 接受基础 Tsubasa 节点，并通过内核离线检查识别兼容的 URI 和 Mihomo 节点。选择器标识当前内核不支持的节点。同名节点按端点消歧，同名且同端点的歧义项不会进入可用投影。选中节点从新订阅消失时，面板报告配置错误并继续运行原快照。
 
 目标内核通过预检后才停止原自有进程。TsuLab 就绪检查核对 Windows 监听 PID、预期版本与活动节点。切换失败仍保留原选择，并尝试恢复切换前实际运行的实例。Yamabiko 缓存切换继续核对目标版本及活跃路径。恢复失败会返回相应错误。TSUI 不接管用户自行启动的 TsuLab。
 
 ## 试点范围
 
-试点启用回环 HTTP CONNECT、SOCKS5、基础 Tsubasa、节点选择、活跃连接与字节统计。TUN、系统代理、UDP 目标、网关、DNS 设置、规则与探测未开放。VLESS、VMess、Trojan、AnyTLS 仍待严格 TLS 正向互通验收，当前 UI 将其排除在 TsuLab 可选节点之外。两条 Yamabiko 渠道保留各自能力和在线更新渠道。TsuLab 由用户侧载和离线维护，暂不纳入安装包以及远程更新渠道。
+本候选验收模式为回环 HTTP CONNECT、SOCKS5 TCP/UDP、节点选择和状态统计。已有受管 TUN 入口要求管理员权限、同目录的 `wintun.dll` 和兼容的分流配置，真实接管和路由恢复仍待管理员隔离环境验收。Yamabiko 两个渠道保留已有选择与更新方式。TsuLab 候选随显式生成的 Windows ZIP 分发，暂不提供独立远程更新渠道。
 
 ## Windows x64 Release 本地候选
 

@@ -39,7 +39,7 @@ Yamabiko 的 transport.lock 固定传输库完整提交。同步上游后检查 
 
 在设置页的内核管理中查看当前渠道。Windows 托盘和 Linux 网关可切换两个受管 Yamabiko 渠道。外部 Web 面板只读。Windows 使用 `yamabiko.exe`，Linux 使用 `/opt/tsu/yamabiko`。网关一键安装会自动下载并校验内核，手动部署时由 `YAMABIKO` 指定内核路径。
 
-Windows 托盘还可从原内核管理入口选择 [本地侧载的 TsuLab](tsu-lab-pilot.md)。它有独立的 EXE、配置和进程，当前以实验性回环代理提供。
+Windows 托盘还可从原内核管理入口选择 [随候选包提供或本地侧载的 TsuLab](tsu-lab-pilot.md)。它有独立的 EXE、配置和进程，当前候选验收范围为回环代理。
 
 官方来源为 AFK-in-RL/yamabiko，自编译来源为 cytusc/yamabiko。下载安装和检查更新时只选 GitHub 最新正式 Release，匹配当前操作系统、架构和发行版本。必须有 GitHub 提供的 SHA256，预发布、草稿和跨渠道标签均不参与自动选择。此校验不替代独立的发行者签名。
 

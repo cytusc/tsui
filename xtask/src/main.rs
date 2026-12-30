@@ -283,8 +283,37 @@ fn windows(files: &mut Files) -> Result {
         )?;
     }
     pe(&files["yamabiko.exe"], None)?;
-    pe(&files["wintun.dll"], None)
+    pe(&files["wintun.dll"], None)?;
+    if let Some(path) = env::var_os("TSULAB_ZIP") {
+        bundle_tsu_lab(path.into(), files)?;
+    }
+    Ok(())
 }
+fn bundle_tsu_lab(path: PathBuf, files: &mut Files) -> Result {
+    const SHA256: &str = "47af19396daa5d58e66744d0cc55d0a840d0f5396732299ad5c1fcab6ce604af";
+    if digest(&path)? != SHA256 {
+        return Err("TsuLab 0.1.4 ZIP SHA256 mismatch".into());
+    }
+    extract(
+        path,
+        &[
+            ("tsu-lab.exe", "tsu-lab.exe"),
+            ("LICENSE", "licenses/tsu-lab-LICENSE.txt"),
+            ("NOTICE", "licenses/tsu-lab-NOTICE.txt"),
+            (
+                "LICENSE-meow-proxy",
+                "licenses/tsu-lab-meow-proxy-LICENSE.txt",
+            ),
+        ],
+        true,
+        files,
+    )?;
+    files.insert("TsuLab.md".into(), fs::read("docs/tsu-lab-pilot.md")?);
+    pe(&files["tsu-lab.exe"], Some(3))?;
+    println!("Packaging TsuLab 0.1.4 (SHA256 {SHA256})");
+    Ok(())
+}
+
 fn web(dir: &Path, files: &mut Files) -> Result {
     for e in fs::read_dir(dir)? {
         let p = e?.path();
