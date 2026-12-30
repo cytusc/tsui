@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { ArrowDown, ArrowUp, ArrowUpDown, Check, Copy, RefreshCw, Route as RouteIcon, Search, X } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { ArrowDown, ArrowUp, ArrowUpDown, Check, Copy, LocateFixed, RefreshCw, Route as RouteIcon, Search, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Segmented } from '@/components/ui/segmented'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Dot } from '@/components/chrome'
 import { api, notify, useStore } from '@/lib/store'
 import { hasLatencyPair, nodeLatencyMs, nodeUsable } from '@/lib/model'
@@ -34,7 +35,27 @@ const CITY_REGION: Record<string, string> = {
   伦敦: 'GB',
 }
 
+const REGION_PATTERNS: [string, RegExp][] = [
+  ['HK', /(?:^|[\s\-_·|])(HK|HONG\s?KONG)(?:$|[\s\-_·|])|香港/i],
+  ['TW', /(?:^|[\s\-_·|])(TW|TAIWAN|TAIPEI)(?:$|[\s\-_·|])|台湾|台北|高雄/i],
+  ['JP', /(?:^|[\s\-_·|])(JP|JAPAN|TOKYO|OSAKA)(?:$|[\s\-_·|])|日本|东京|大阪/i],
+  ['SG', /(?:^|[\s\-_·|])(SG|SINGAPORE)(?:$|[\s\-_·|])|新加坡|狮城/i],
+  ['KR', /(?:^|[\s\-_·|])(KR|KOREA|SEOUL)(?:$|[\s\-_·|])|韩国|首尔/i],
+  ['US', /(?:^|[\s\-_·|])(US|USA|SEATTLE|LOS\s?ANGELES|SAN\s?JOSE|NEW\s?YORK)(?:$|[\s\-_·|])|美国|洛杉矶|圣何塞|西雅图|纽约/i],
+  ['DE', /(?:^|[\s\-_·|])(DE|GERMANY|FRANKFURT)(?:$|[\s\-_·|])|德国|法兰克福/i],
+  ['GB', /(?:^|[\s\-_·|])(GB|UK|LONDON)(?:$|[\s\-_·|])|英国|伦敦/i],
+  ['NL', /(?:^|[\s\-_·|])(NL|NETHERLANDS|AMSTERDAM)(?:$|[\s\-_·|])|荷兰|阿姆斯特丹/i],
+  ['FR', /(?:^|[\s\-_·|])(FR|FRANCE|PARIS)(?:$|[\s\-_·|])|法国|巴黎/i],
+  ['CA', /(?:^|[\s\-_·|])(CA|CANADA|TORONTO)(?:$|[\s\-_·|])|加拿大/i],
+  ['AU', /(?:^|[\s\-_·|])(AU|AUSTRALIA|SYDNEY)(?:$|[\s\-_·|])|澳大利亚|悉尼/i],
+  ['IN', /(?:^|[\s\-_·|])(IN|INDIA|MUMBAI)(?:$|[\s\-_·|])|印度/i],
+  ['RU', /(?:^|[\s\-_·|])(RU|RUSSIA|MOSCOW)(?:$|[\s\-_·|])|俄罗斯/i],
+]
+
 function regionOf(name: string) {
+  for (const [code, pattern] of REGION_PATTERNS) {
+    if (pattern.test(name)) return code
+  }
   const city = name.split('·')[1]?.trim() ?? ''
   return CITY_REGION[city] ?? city
 }
@@ -199,14 +220,22 @@ export function NodePicker({
   const { nodes, nodesProbing, nodesProbed, probingNode, probeNodes, probeNode, runBusy, busy, fields, status, gatewayTools, online, pilot } = useStore()
   const [query, setQuery] = useState('')
   const [region, setRegion] = useState('all')
+  const [protocol, setProtocol] = useState('all')
+  const [source, setSource] = useState<'all' | 'manual' | 'sub'>('all')
+  const [onlyUsable, setOnlyUsable] = useState(false)
   const [sort, setSort] = useState<PickerSortState>(null)
   const [switching, setSwitching] = useState<string | null>(null)
   const [savingStrategy, setSavingStrategy] = useState(false)
+  const listRef = useRef<HTMLDivElement | null>(null)
+  const currentRowRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     if (open) {
       setQuery('')
       setRegion('all')
+      setProtocol('all')
+      setSource('all')
+      setOnlyUsable(false)
       setSort(null)
       setSwitching(null)
     }
@@ -222,22 +251,52 @@ export function NodePicker({
     : (status?.active ?? fields?.active)
   const strategy = lane ? (api.getStrategy(lane) as Strategy) : 'manual'
 
+  const protocols = useMemo(
+    () => [...new Set(nodes.map((n) => n.protocol ?? n.transport).filter(Boolean))].sort(),
+    [nodes],
+  )
+
   const regions = useMemo(() => {
     const counts = new Map<string, number>()
     for (const n of nodes) {
       const r = regionOf(n.name)
+      if (!r) continue
       counts.set(r, (counts.get(r) ?? 0) + 1)
     }
-    return [...counts.entries()]
+    return [...counts.entries()].sort((a, b) => b[1] - a[1])
   }, [nodes])
+
+  const hasFilters = query.trim() !== '' || region !== 'all' || protocol !== 'all' || source !== 'all' || onlyUsable
+  const clearFilters = () => {
+    setQuery('')
+    setRegion('all')
+    setProtocol('all')
+    setSource('all')
+    setOnlyUsable(false)
+  }
+
+  const locateCurrent = () => {
+    clearFilters()
+    requestAnimationFrame(() => {
+      currentRowRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    })
+  }
 
   const sorted = useMemo(() => {
     const q = query.trim().toLowerCase()
-    const filtered = nodes.filter(
-      (n) =>
-        (region === 'all' || regionOf(n.name) === region) &&
-        (!q || `${n.name} ${n.protocol ?? ''} ${n.transport}`.toLowerCase().includes(q)),
-    )
+    const filtered = nodes.filter((n) => {
+      if (region !== 'all' && regionOf(n.name) !== region) return false
+      if (protocol !== 'all' && (n.protocol ?? n.transport) !== protocol) return false
+      if (source === 'manual' && n.subscribed) return false
+      if (source === 'sub' && !n.subscribed) return false
+      if (onlyUsable) {
+        const isLoaded = runtimeExits === null || runtimeExits.has(n.name)
+        if (n.supported === false || !isLoaded || !nodeUsable(n)) return false
+      }
+      if (!q) return true
+      const srcText = n.subscribed ? '订阅 sub' : '手动 manual'
+      return `${n.name} ${n.protocol ?? ''} ${n.transport} ${regionOf(n.name)} ${srcText}`.toLowerCase().includes(q)
+    })
     if (sort?.key === 'name') {
       const direction = sort.dir === 'asc' ? 1 : -1
       return [...filtered].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN') * direction)
@@ -262,7 +321,7 @@ export function NodePicker({
       if (ua !== ub) return ua ? -1 : 1
       return (nodeLatencyMs(a) ?? 9999) - (nodeLatencyMs(b) ?? 9999)
     })
-  }, [nodes, query, region, sort])
+  }, [nodes, query, region, protocol, source, onlyUsable, runtimeExits, sort])
 
   const changeStrategy = async (next: Strategy) => {
     if (!lane || next === strategy || savingStrategy) return
@@ -326,13 +385,13 @@ export function NodePicker({
             </div>
           )}
 
-          <div className="mb-2 flex items-center gap-1.5">
-            <div className="relative min-w-0 flex-1">
+          <div className="mb-2 flex flex-wrap items-center gap-1.5">
+            <div className="relative min-w-[180px] flex-1">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="搜索节点、城市或传输方式…"
+                placeholder="搜索节点、地区、协议或地址…"
                 className="pl-8 pr-8"
                 autoFocus
               />
@@ -347,7 +406,38 @@ export function NodePicker({
                 </button>
               )}
             </div>
-            <Button variant="secondary" disabled={nodesProbing || probingNode !== null} onClick={() => void probeNodes()}>
+            {protocols.length > 1 && (
+              <Select value={protocol} onValueChange={setProtocol}>
+                <SelectTrigger aria-label="筛选协议" className="w-[116px] shrink-0">
+                  <SelectValue placeholder="全部协议" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">全部协议</SelectItem>
+                  {protocols.map((p) => (
+                    <SelectItem key={p} value={p}>{p}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+            <Select value={source} onValueChange={(v) => setSource(v as 'all' | 'manual' | 'sub')}>
+              <SelectTrigger aria-label="筛选来源" className="w-[92px] shrink-0">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">全部来源</SelectItem>
+                <SelectItem value="manual">仅手动</SelectItem>
+                <SelectItem value="sub">仅订阅</SelectItem>
+              </SelectContent>
+            </Select>
+            <Button
+              variant={onlyUsable ? 'default' : 'secondary'}
+              size="sm"
+              onClick={() => setOnlyUsable((v) => !v)}
+              title="仅显示当前探测可用的节点"
+            >
+              仅可用
+            </Button>
+            <Button variant="secondary" size="sm" disabled={nodesProbing || probingNode !== null} onClick={() => void probeNodes()}>
               {nodesProbing ? '测速中…' : '全部测速'}
             </Button>
           </div>
@@ -371,6 +461,15 @@ export function NodePicker({
                   {r} <span className="font-mono text-[10.5px] opacity-60">{n}</span>
                 </button>
               ))}
+              {hasFilters && (
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  className="ml-auto inline-flex h-[22px] items-center gap-1 rounded-md px-2 text-[11px] text-primary hover:bg-primary-soft"
+                >
+                  清除筛选 · {sorted.length}/{nodes.length}
+                </button>
+              )}
             </div>
           )}
 
@@ -404,9 +503,18 @@ export function NodePicker({
             </div>
           )}
 
-          <div className="-mx-1 max-h-[min(50vh,420px)] overflow-y-auto px-0.5">
+          <div ref={listRef} className="-mx-1 max-h-[min(50vh,420px)] overflow-y-auto px-0.5">
             {nodesProbing && nodes.length === 0 && <p className="py-8 text-center text-xs text-muted-foreground">正在探测全部节点…</p>}
-            {!nodesProbing && sorted.length === 0 && <p className="py-8 text-center text-xs text-muted-foreground">没有匹配的节点</p>}
+            {!nodesProbing && sorted.length === 0 && (
+              <div className="py-8 text-center text-xs text-muted-foreground">
+                <p>没有匹配的节点</p>
+                {hasFilters && (
+                  <Button size="sm" variant="secondary" className="mt-2.5" onClick={clearFilters}>
+                    清除筛选
+                  </Button>
+                )}
+              </div>
+            )}
             {sorted.map((n) => {
               const isCurrent = current === n.name
               const isLoaded = runtimeExits === null || runtimeExits.has(n.name)
@@ -437,7 +545,11 @@ export function NodePicker({
                 <span className="whitespace-nowrap text-[11px] text-amber">重启后可用</span>
               ) : null
               return (
-                <div key={n.name} className={cn('flex items-center', pilot ? 'gap-1' : 'gap-0')}>
+                <div
+                  key={n.name}
+                  ref={isCurrent ? currentRowRef : undefined}
+                  className={cn('flex items-center', pilot ? 'gap-1' : 'gap-0')}
+                >
                   <button
                     type="button"
                     disabled={disabled}
@@ -500,10 +612,15 @@ export function NodePicker({
         </DialogBody>
         <DialogFooter>
           <span className="mr-auto hidden max-w-[300px] text-[11px] leading-snug text-muted-foreground sm:inline">
-            {pilot ? '只影响新连接' : lane && strategy !== 'manual'
+            {pilot ? `共 ${nodes.length} 个节点 · 只影响新连接` : lane && strategy !== 'manual'
               ? '当前策略为自动选择/故障转移，改为「手动选择」后才能固定节点'
               : '不可用节点沉底 · 切换已运行的分流组即时生效'}
           </span>
+          {current && (
+            <Button variant="ghost" size="sm" onClick={locateCurrent}>
+              <LocateFixed className="size-3.5" /> 定位当前
+            </Button>
+          )}
           <Button variant="secondary" onClick={() => onOpenChange(false)}>关闭</Button>
         </DialogFooter>
       </DialogContent>

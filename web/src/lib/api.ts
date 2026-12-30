@@ -122,7 +122,8 @@ const labels: Record<string, string> = {
   entry: '分流规则', 'entry/remove': '分流规则', 'groups/order': '分流规则顺序',
   'groups/rename': '分流组名称',
   'groups/defaults': '默认规则', 'groups/refresh': '默认规则', subscribe: '订阅',
-  'nodes/add': '节点', 'dns/save': '过滤 DNS 上游', switch: '分流出口', restart: '配置',
+  'subscribe/remove': '订阅', 'nodes/add': '节点', 'nodes/remove': '节点',
+  'dns/save': '过滤 DNS 上游', switch: '分流出口', restart: '配置',
 }
 
 function announceApply(path: string, result: ApplyResponse) {
@@ -176,7 +177,9 @@ interface NodeConfigSave {
   start_error?: string
 }
 export const subscribe = (url: string) => apply<ApplyResponse & NodeConfigSave & { nodes: number | null }>('subscribe', { url })
+export const removeSubscription = () => apply<ApplyResponse & NodeConfigSave & { removed: number }>('subscribe/remove', {})
 export const addNodes = (uri: string) => apply<ApplyResponse & NodeConfigSave & { added: number; skipped: number }>('nodes/add', { uri })
+export const removeNode = (name: string) => apply<ApplyResponse & NodeConfigSave & { removed: number; name?: string }>('nodes/remove', { name })
 export async function restartKernel() {
   const result = await apply<ApplyResponse>('restart', {})
   if (result.applyError) throw new Error(result.applyError)

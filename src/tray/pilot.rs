@@ -717,8 +717,8 @@ pub(super) fn post(shared: &Shared, route: &str, body: &Value) -> Result<Value, 
             }
             Ok(json!({"restart":false}))
         }
-        "subscribe" | "nodes/add" | "rule" | "entry" | "entry/remove" | "fields" | "field"
-        | "group" | "groups/order" => {
+        "subscribe" | "subscribe/remove" | "nodes/add" | "nodes/remove" | "rule" | "entry"
+        | "entry/remove" | "fields" | "field" | "group" | "groups/order" => {
             let config = config(shared)?;
             let original = offline::managed_source(config)?;
             let candidate = config.with_extension(format!("tsu-lab.{}.staged", std::process::id()));
@@ -737,8 +737,12 @@ pub(super) fn post(shared: &Shared, route: &str, body: &Value) -> Result<Value, 
                         &candidate,
                         Some(body["url"].as_str().ok_or("缺少订阅地址")?),
                     )?
+                } else if route == "subscribe/remove" {
+                    offline::remove_subscription(&candidate)?
                 } else if route == "nodes/add" {
                     offline::add_node(&candidate, body["uri"].as_str().ok_or("缺少节点链接")?)?
+                } else if route == "nodes/remove" {
+                    offline::remove_node(&candidate, body["name"].as_str().ok_or("缺少节点名称")?)?
                 } else {
                     let plan = state.online().map(|process| &process.plan);
                     save_settings(config, &candidate, &original, route, body, plan)?
@@ -754,7 +758,9 @@ pub(super) fn post(shared: &Shared, route: &str, body: &Value) -> Result<Value, 
                         return Err("源配置已变化，请重试".to_owned());
                     }
                     match route {
-                        "subscribe" | "nodes/add" => offline::publish_nodes(config, &candidate),
+                        "subscribe" | "subscribe/remove" | "nodes/add" | "nodes/remove" => {
+                            offline::publish_nodes(config, &candidate)
+                        }
                         _ => offline::publish_settings(config, &candidate, &original),
                     }
                 };

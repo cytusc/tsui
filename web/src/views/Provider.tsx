@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { LayoutGrid, List as ListIcon, Play, Plus, RefreshCw, Replace, Search, X } from 'lucide-react'
+import { LayoutGrid, List as ListIcon, Play, Plus, RefreshCw, Replace, Search, Trash2, X } from 'lucide-react'
 import { Dot, PageHead } from '@/components/chrome'
-import { NodeLatencyCells, NodeLatencyPair, Rtt, SortHeader, nodeLatencyTone, rttClass } from '@/components/dialogs'
+import { ConfirmDialog, NodeLatencyCells, NodeLatencyPair, Rtt, SortHeader, nodeLatencyTone, rttClass } from '@/components/dialogs'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Empty, ListCard, ListFoot, ListHead } from '@/components/ui/card'
@@ -169,6 +169,21 @@ function CardReadout({
   return <span className="text-[11.5px] text-faint">—</span>
 }
 
+function formatLocalTime(raw?: string | null): string {
+  if (!raw) return '—'
+  const date = new Date(raw)
+  if (Number.isNaN(date.getTime())) return raw
+  return date.toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  })
+}
+
 export function ProviderView() {
   const {
     provider,
@@ -198,11 +213,20 @@ export function ProviderView() {
   const [nodeUri, setNodeUri] = useState('')
   const [nodeError, setNodeError] = useState('')
   const [nodeView, setNodeView] = useState<NodeView>(readNodeView)
-  const [search,setSearch] = useState('')
-  const [protocol,setProtocol] = useState('')
+  const [search, setSearch] = useState('')
+  const [protocol, setProtocol] = useState('')
+  const [source, setSource] = useState<'all' | 'manual' | 'sub'>('all')
+  const [removeSubOpen, setRemoveSubOpen] = useState(false)
+  const [removeTarget, setRemoveTarget] = useState<NodeInfo | null>(null)
   const [sort, setSort] = useState<NodeSortState>(null)
   const protocols = [...new Set(nodes.map(n => n.protocol ?? n.transport))]
-  const visible = nodes.filter(n => (!protocol || !protocols.includes(protocol) || (n.protocol ?? n.transport) === protocol) && n.name.toLowerCase().includes(search.trim().toLowerCase()))
+  const visible = nodes.filter((n) => {
+    if (protocol && protocols.includes(protocol) && (n.protocol ?? n.transport) !== protocol) return false
+    if (source === 'manual' && n.subscribed) return false
+    if (source === 'sub' && !n.subscribed) return false
+    return n.name.toLowerCase().includes(search.trim().toLowerCase())
+  })
+  const hasFilters = search.trim() !== '' || (protocol !== '' && protocols.includes(protocol)) || source !== 'all'
   if (sort?.key === 'name') {
     visible.sort((a,b)=>a.name.localeCompare(b.name,'zh-CN')*(sort.dir === 'asc' ? 1 : -1))
   } else if (sort) {
@@ -321,6 +345,40 @@ export function ProviderView() {
     }
   }
 
+  const confirmRemoveSub = async () => {
+    try {
+      const r = await runBusy(() => api.removeSubscription())
+      notify(
+        r.removed ? `已删除订阅及 ${r.removed} 个订阅节点` : '已删除订阅',
+        r.applyError ?? (r.applying ? '等待内核重新加载' : '手动添加的节点已保留'),
+        r.applyError ? 'warning' : 'success',
+      )
+      await refresh(['provider', 'status'])
+      return true
+    } catch (e) {
+      notify('删除订阅失败', e instanceof Error ? e.message : undefined, 'error')
+      return false
+    }
+  }
+
+  const confirmRemoveNode = async () => {
+    if (!removeTarget) return false
+    const name = removeTarget.name
+    try {
+      const r = await runBusy(() => api.removeNode(name))
+      notify(
+        `已删除节点 ${name}`,
+        r.applyError ?? (r.applying ? '等待内核重新加载' : undefined),
+        r.applyError ? 'warning' : 'success',
+      )
+      await refresh(['provider', 'status'])
+      return true
+    } catch (e) {
+      notify('删除节点失败', e instanceof Error ? e.message : undefined, 'error')
+      return false
+    }
+  }
+
   const restart = async () => {
     try {
       await runBusy(() => api.restartKernel())
@@ -375,6 +433,11 @@ export function ProviderView() {
             <Button variant="outline" size="sm" disabled={busy || !provider?.configured} onClick={() => void update()}>
               <RefreshCw className={cn('size-3.5', nodesProbing && 'animate-spin')} /> 立即更新
             </Button>
+            {localConfig && provider?.configured && (
+              <Button variant="outline" size="sm" disabled={busy} className="text-destructive hover:text-destructive" onClick={() => setRemoveSubOpen(true)}>
+                <Trash2 className="size-3.5" /> 删除订阅
+              </Button>
+            )}
             <Button variant="default" size="sm" disabled={!provider} onClick={() => { setError(''); setDialog(true) }}>
               <Replace className="size-3.5" /> {provider?.configured ? '替换订阅' : '添加订阅'}
             </Button>
@@ -407,7 +470,9 @@ export function ProviderView() {
             <span className="font-mono text-[21px] font-semibold leading-7 tracking-[-.02em]">{provider?.configured ? provider.nodes : '—'}</span>
           </Stat>
           <Stat label="更新于" hint="本地时间">
-            <span className="truncate font-mono text-[14px] leading-7 text-fg-2">{provider?.updated ?? '—'}</span>
+            <span className="truncate font-mono text-[13.5px] leading-7 text-fg-2" title={provider?.updated ?? undefined}>
+              {formatLocalTime(provider?.updated)}
+            </span>
           </Stat>
           <Stat label="探测可用" hint={online && nodesProbed ? (stats.avg != null ? `平均 ${stats.avg} ms` : '暂无可用节点') : '尚未探测'}>
             <span className="font-mono text-[21px] font-semibold leading-7 tracking-[-.02em]">{online && nodesProbed ? stats.ok : '—'}</span>
@@ -474,7 +539,7 @@ export function ProviderView() {
             )}
           </div>
           <Select value={protocol && protocols.includes(protocol) ? protocol : '__all__'} onValueChange={(v) => setProtocol(v === '__all__' ? '' : v)}>
-            <SelectTrigger aria-label="筛选协议" className="w-[136px] shrink-0">
+            <SelectTrigger aria-label="筛选协议" className="w-[128px] shrink-0">
               <SelectValue placeholder="全部协议" />
             </SelectTrigger>
             <SelectContent>
@@ -484,7 +549,17 @@ export function ProviderView() {
               ))}
             </SelectContent>
           </Select>
-          {(search.trim() !== '' || (protocol !== '' && protocols.includes(protocol))) && (
+          <Select value={source} onValueChange={(v) => setSource(v as 'all' | 'manual' | 'sub')}>
+            <SelectTrigger aria-label="筛选来源" className="w-[100px] shrink-0">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">全部来源</SelectItem>
+              <SelectItem value="manual">仅手动</SelectItem>
+              <SelectItem value="sub">仅订阅</SelectItem>
+            </SelectContent>
+          </Select>
+          {hasFilters && (
             <span className="text-[11.5px] tabular-nums text-muted-foreground">
               匹配 {visible.length} / {nodes.length}
             </span>
@@ -536,7 +611,7 @@ export function ProviderView() {
           <Empty title="没有匹配的节点">
             <p className="mt-1 text-xs text-muted-foreground">请尝试调整搜索词或协议筛选条件</p>
             <div className="mt-3 flex justify-center">
-              <Button size="sm" variant="secondary" onClick={() => { setSearch(''); setProtocol('') }}>
+              <Button size="sm" variant="secondary" onClick={() => { setSearch(''); setProtocol(''); setSource('all') }}>
                 清除筛选
               </Button>
             </div>
@@ -545,7 +620,13 @@ export function ProviderView() {
           <div>
             <div className={cn(
               'hidden items-center gap-3 border-b border-line-2 bg-card-2/60 px-3.5 py-1.5 text-[10.5px] font-medium tracking-[.04em] text-faint sm:grid',
-              pilot ? 'sm:grid-cols-[minmax(0,1fr)_124px_168px_56px_32px]' : 'sm:grid-cols-[minmax(0,1fr)_124px_104px_56px]',
+              pilot
+                ? localConfig
+                  ? 'sm:grid-cols-[minmax(0,1fr)_124px_168px_56px_32px_32px]'
+                  : 'sm:grid-cols-[minmax(0,1fr)_124px_168px_56px_32px]'
+                : localConfig
+                  ? 'sm:grid-cols-[minmax(0,1fr)_124px_104px_56px_32px]'
+                  : 'sm:grid-cols-[minmax(0,1fr)_124px_104px_56px]',
             )}>
               <SortHeader
                 label="节点"
@@ -577,6 +658,7 @@ export function ProviderView() {
               )}
               <span className="text-center">操作</span>
               {pilot && <span className="text-center">测试</span>}
+              {localConfig && <span className="text-center">删除</span>}
             </div>
             {visible.map((n) => {
               const testing = probingNode?.name === n.name ? probingNode : null
@@ -587,7 +669,13 @@ export function ProviderView() {
                   key={n.name}
                   className={cn(
                     'flex min-h-[44px] flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line-2 px-3.5 py-2 text-[12.5px] transition-colors last:border-0 hover:bg-card-2 sm:grid sm:flex-nowrap',
-                    pilot ? 'sm:grid-cols-[minmax(0,1fr)_124px_168px_56px_32px]' : 'sm:grid-cols-[minmax(0,1fr)_124px_104px_56px]',
+                    pilot
+                      ? localConfig
+                        ? 'sm:grid-cols-[minmax(0,1fr)_124px_168px_56px_32px_32px]'
+                        : 'sm:grid-cols-[minmax(0,1fr)_124px_168px_56px_32px]'
+                      : localConfig
+                        ? 'sm:grid-cols-[minmax(0,1fr)_124px_104px_56px_32px]'
+                        : 'sm:grid-cols-[minmax(0,1fr)_124px_104px_56px]',
                   )}
                 >
                   <span className="flex min-w-0 flex-1 items-center gap-2.5 max-sm:basis-[60%]">
@@ -625,6 +713,21 @@ export function ProviderView() {
                         aria-label={`测试节点 ${n.name}`}
                       >
                         <RefreshCw className={cn('size-3.5', (testing || n.measuring) && 'animate-spin')} />
+                      </Button>
+                    </span>
+                  )}
+                  {localConfig && (
+                    <span className="flex w-8 shrink-0 justify-center">
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        disabled={busy}
+                        className="text-muted-foreground hover:text-destructive"
+                        onClick={() => setRemoveTarget(n)}
+                        title={`删除节点 ${n.name}`}
+                        aria-label={`删除节点 ${n.name}`}
+                      >
+                        <Trash2 className="size-3.5" />
                       </Button>
                     </span>
                   )}
@@ -701,6 +804,19 @@ export function ProviderView() {
                           aria-label={`测试节点 ${n.name}`}
                         >
                           <RefreshCw className={cn('size-3.5', (testing || n.measuring) && 'animate-spin')} />
+                        </Button>
+                      )}
+                      {localConfig && (
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          disabled={busy}
+                          className="text-muted-foreground hover:text-destructive"
+                          onClick={() => setRemoveTarget(n)}
+                          title={`删除节点 ${n.name}`}
+                          aria-label={`删除节点 ${n.name}`}
+                        >
+                          <Trash2 className="size-3.5" />
                         </Button>
                       )}
                     </span>
@@ -783,6 +899,26 @@ export function ProviderView() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={removeSubOpen}
+        onOpenChange={setRemoveSubOpen}
+        title="删除当前订阅"
+        description={`将移除订阅地址及其下发的 ${provider?.nodes ?? 0} 个订阅节点，手动添加的节点会保留。删除后如需使用请重新添加订阅。`}
+        confirmLabel="确认删除"
+        danger
+        onConfirm={confirmRemoveSub}
+      />
+
+      <ConfirmDialog
+        open={removeTarget !== null}
+        onOpenChange={(v) => { if (!v) setRemoveTarget(null) }}
+        title="删除节点"
+        description={removeTarget ? `确定删除「${removeTarget.name}」吗？${removeTarget.subscribed ? '该节点来自订阅，下次更新订阅时可能重新出现。' : '手动节点删除后无法找回。'}` : undefined}
+        confirmLabel="确认删除"
+        danger
+        onConfirm={confirmRemoveNode}
+      />
     </div>
   )
 }

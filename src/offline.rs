@@ -1048,6 +1048,233 @@ pub fn subscribe(path: &Path, url: Option<&str>) -> Result<Value, String> {
     Ok(json!({"nodes": fetched_count}))
 }
 
+/// 删除当前订阅及其下发的所有订阅节点，保留手动添加的节点。
+pub fn remove_subscription(path: &Path) -> Result<Value, String> {
+    let mut doc = read_doc(path)?;
+    let has_sub = doc
+        .get("subscription")
+        .and_then(Item::as_table)
+        .is_some_and(|table| {
+            table
+                .get("url")
+                .and_then(Item::as_str)
+                .is_some_and(|u| !u.trim().is_empty())
+        });
+    let sub_nodes: std::collections::HashSet<String> = strings(
+        doc.get("subscription")
+            .and_then(Item::as_table)
+            .and_then(|table| table.get("nodes")),
+    )
+    .into_iter()
+    .collect();
+    let sub_extras: std::collections::HashSet<String> =
+        extras(&doc, "subscribed").into_iter().collect();
+    if !has_sub && sub_nodes.is_empty() && sub_extras.is_empty() {
+        return Err("当前未配置订阅".into());
+    }
+    let existing = strings(doc.get("nodes"));
+    let kept: Vec<String> = existing
+        .into_iter()
+        .filter(|uri| !sub_nodes.contains(uri))
+        .collect();
+    let removed_nodes = strings(doc.get("nodes")).len().saturating_sub(kept.len());
+    doc["nodes"] = array_of(&kept);
+    doc.remove("subscription");
+
+    let existing_extras = extras(&doc, "nodes");
+    let kept_extras: Vec<String> = existing_extras
+        .iter()
+        .filter(|uri| !sub_extras.contains(*uri))
+        .cloned()
+        .collect();
+    let removed_extras = existing_extras.len().saturating_sub(kept_extras.len());
+    if let Some(extra) = doc.get_mut("tsui-extra").and_then(Item::as_table_mut) {
+        extra.remove("subscribed");
+        extra.remove("subscription");
+        if kept_extras.is_empty() {
+            extra.remove("nodes");
+        } else {
+            extra["nodes"] = array_of(&kept_extras);
+        }
+        if extra.is_empty() {
+            doc.remove("tsui-extra");
+        }
+    }
+
+    if kept.is_empty() {
+        doc.remove("exits");
+        if let Some(extra) = doc.get_mut("tsui-extra").and_then(Item::as_table_mut) {
+            extra.remove("generated");
+            extra.remove("compatible");
+            extra.remove("source");
+        }
+    }
+    if let Some(active) = get_str(&doc, "active") {
+        let active = active.trim();
+        let still_valid = !active.is_empty()
+            && kept
+                .iter()
+                .filter_map(|uri| parse_node(uri).ok())
+                .any(|meta| meta.name == active);
+        if !still_valid {
+            if let Some(first) = kept.iter().filter_map(|uri| parse_node(uri).ok()).next() {
+                doc["active"] = value(first.name);
+            } else {
+                doc.remove("active");
+            }
+        }
+    }
+    write_doc(path, &doc)?;
+    Ok(json!({"ok": true, "removed": removed_nodes + removed_extras}))
+}
+
+fn decode_fragment(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn extra_label(uri: &str) -> String {
+    if uri.starts_with('{')
+        && let Ok(val) = serde_json::from_str::<Value>(uri)
+        && let Some(name) = val["proxies"]
+            .get(0)
+            .and_then(|v| v["name"].as_str())
+            .filter(|s| !s.is_empty())
+    {
+        return name.to_owned();
+    }
+    uri.rsplit_once('#')
+        .map(|p| p.1)
+        .filter(|s| !s.is_empty())
+        .map(decode_fragment)
+        .or_else(|| uri.split_once("://").map(|p| p.0.to_owned()))
+        .unwrap_or_default()
+}
+
+/// 按节点名称删除单个节点（支持手动节点与订阅节点）。
+pub fn remove_node(path: &Path, name: &str) -> Result<Value, String> {
+    let target = name.trim();
+    if target.is_empty() {
+        return Err("缺少节点名称".into());
+    }
+    let stripped = target
+        .rsplit_once(" [")
+        .map(|(head, _)| head.trim())
+        .unwrap_or(target);
+    let mut doc = read_doc(path)?;
+    let existing = strings(doc.get("nodes"));
+    let mut removed_uri: Option<String> = None;
+    let mut kept = Vec::with_capacity(existing.len());
+    for uri in existing {
+        let matched = removed_uri.is_none()
+            && parse_node(&uri).is_ok_and(|meta| meta.name == target || meta.name == stripped);
+        if matched {
+            removed_uri = Some(uri);
+        } else {
+            kept.push(uri);
+        }
+    }
+    let mut removed_extra: Option<String> = None;
+    if removed_uri.is_none() {
+        let existing_extras = extras(&doc, "nodes");
+        let mut kept_extras = Vec::with_capacity(existing_extras.len());
+        for uri in existing_extras {
+            let label = extra_label(&uri);
+            let matched = removed_extra.is_none()
+                && (label == target
+                    || label == stripped
+                    || target.starts_with(&format!("{label} [")));
+            if matched {
+                removed_extra = Some(uri);
+            } else {
+                kept_extras.push(uri);
+            }
+        }
+        if let Some(ref removed) = removed_extra
+            && let Some(extra) = doc.get_mut("tsui-extra").and_then(Item::as_table_mut)
+        {
+            if kept_extras.is_empty() {
+                extra.remove("nodes");
+            } else {
+                extra["nodes"] = array_of(&kept_extras);
+            }
+            let sub_extras: Vec<String> = extras(&doc, "subscribed")
+                .into_iter()
+                .filter(|u| u != removed)
+                .collect();
+            if let Some(extra) = doc.get_mut("tsui-extra").and_then(Item::as_table_mut) {
+                if sub_extras.is_empty() {
+                    extra.remove("subscribed");
+                } else {
+                    extra["subscribed"] = array_of(&sub_extras);
+                }
+                if extra.is_empty() {
+                    doc.remove("tsui-extra");
+                }
+            }
+        }
+    }
+    if removed_uri.is_none() && removed_extra.is_none() {
+        return Err(format!("找不到节点 {target}"));
+    }
+    if let Some(ref removed) = removed_uri {
+        doc["nodes"] = array_of(&kept);
+        if kept.is_empty() {
+            doc.remove("exits");
+            if let Some(extra) = doc.get_mut("tsui-extra").and_then(Item::as_table_mut) {
+                extra.remove("generated");
+                extra.remove("compatible");
+                extra.remove("source");
+            }
+        }
+        let sub_nodes: Vec<String> = strings(
+            doc.get("subscription")
+                .and_then(Item::as_table)
+                .and_then(|table| table.get("nodes")),
+        )
+        .into_iter()
+        .filter(|u| u != removed)
+        .collect();
+        if let Some(sub) = doc.get_mut("subscription").and_then(Item::as_table_mut) {
+            sub["nodes"] = array_of(&sub_nodes);
+        }
+        if let Some(active) = get_str(&doc, "active") {
+            let active = active.trim();
+            let still_valid = !active.is_empty()
+                && kept
+                    .iter()
+                    .filter_map(|uri| parse_node(uri).ok())
+                    .any(|meta| meta.name == active);
+            if !still_valid {
+                if let Some(first) = kept.iter().filter_map(|uri| parse_node(uri).ok()).next() {
+                    doc["active"] = value(first.name);
+                } else {
+                    doc.remove("active");
+                }
+            }
+        }
+    }
+    write_doc(path, &doc)?;
+    Ok(json!({"ok": true, "removed": 1, "name": target}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1363,5 +1590,40 @@ mod tests {
         assert_eq!(now.len(), 20, "{now}");
         assert!(now.ends_with('Z'));
         assert!(now.starts_with("20"));
+    }
+
+    #[test]
+    fn removes_subscription_and_individual_nodes() {
+        let path = temp_config("remove-nodes-sub");
+        let cfg = r#"mode='proxy'
+active='SubA'
+nodes=['tsubasa://a@127.0.0.1:19001#ManualA','tsubasa://b@127.0.0.1:19002#SubA','tsubasa://c@127.0.0.1:19003#SubB']
+[subscription]
+url='https://example.invalid/sub'
+updated='2026-12-30T00:00:00Z'
+nodes=['tsubasa://b@127.0.0.1:19002#SubA','tsubasa://c@127.0.0.1:19003#SubB']
+"#;
+        fs::write(&path, cfg).unwrap();
+        let one = remove_node(&path, "SubA").unwrap();
+        assert_eq!(one["removed"], 1);
+        let doc = read_doc(&path).unwrap();
+        assert_eq!(get_str(&doc, "active").as_deref(), Some("ManualA"));
+        assert_eq!(strings(doc.get("nodes")).len(), 2);
+
+        let sub = remove_subscription(&path).unwrap();
+        assert_eq!(sub["removed"], 1);
+        let doc = read_doc(&path).unwrap();
+        assert!(doc.get("subscription").is_none());
+        assert_eq!(
+            strings(doc.get("nodes")),
+            ["tsubasa://a@127.0.0.1:19001#ManualA"]
+        );
+
+        let last = remove_node(&path, "ManualA").unwrap();
+        assert_eq!(last["removed"], 1);
+        let doc = read_doc(&path).unwrap();
+        assert!(strings(doc.get("nodes")).is_empty());
+        assert!(get_str(&doc, "active").is_none());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }

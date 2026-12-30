@@ -1159,6 +1159,13 @@ fn post(
         check_restart_idle()?;
     }
     match route {
+        "subscribe/remove" => {
+            let path = local.ok_or("当前面板未连接本地 yamabiko.toml，无法删除订阅")?;
+            if !path.is_file() {
+                return Err("找不到 yamabiko.toml".into());
+            }
+            return save_local_node_config(path, || offline::remove_subscription(path));
+        }
         "nodes/add" => {
             let path = local.ok_or("当前面板未连接本地 yamabiko.toml，无法添加节点")?;
             if !path.is_file() {
@@ -1166,6 +1173,14 @@ fn post(
             }
             let uri = text(body, "uri")?;
             return save_local_node_config(path, || offline::add_node(path, uri));
+        }
+        "nodes/remove" => {
+            let path = local.ok_or("当前面板未连接本地 yamabiko.toml，无法删除节点")?;
+            if !path.is_file() {
+                return Err("找不到 yamabiko.toml".into());
+            }
+            let name = text(body, "name")?;
+            return save_local_node_config(path, || offline::remove_node(path, name));
         }
         "groups/defaults" | "groups/refresh" => {
             let path = local
