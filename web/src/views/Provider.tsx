@@ -486,15 +486,16 @@ export function ProviderView() {
           )
         ) : nodeView === 'list' ? (
           <div>
-            <div className="hidden grid-cols-[minmax(0,1fr)_72px_230px_32px] items-center gap-3 border-b border-line-2 bg-card-2/60 px-3.5 py-1.5 text-[10.5px] font-medium tracking-[.04em] text-faint sm:grid">
+            <div className="hidden grid-cols-[minmax(0,1fr)_112px_172px_32px] items-center gap-3 border-b border-line-2 bg-card-2/60 px-3.5 py-1.5 text-[10.5px] font-medium tracking-[.04em] text-faint sm:grid">
               <span>节点</span>
               <span className="text-center">传输</span>
-              <span className="text-right">{pilot ? 'Ping / URLTest / 状态' : '延迟 / 状态'}</span>
+              <span className="text-right">{pilot ? 'Ping / URLTest' : '延迟 / 状态'}</span>
               <span className="text-center">测试</span>
             </div>
             {visible.map((n) => {
               const testing = probingNode?.name === n.name ? probingNode : null
               const testDisabled = !online || n.supported === false || nodesProbing || probingNode !== null
+              const selectButton = selection(n)
               return (
                 <div
                   key={n.name}
@@ -503,22 +504,21 @@ export function ProviderView() {
                   <span className="flex min-w-0 flex-1 items-center gap-2.5">
                     <Dot tone={probeDotTone(n, nodesProbed, nodesProbing, testing, pilot)} />
                     <span
-                      className={cn('truncate', nodesProbed && n.ok ? 'font-medium text-foreground' : 'text-muted-foreground')}
+                      className={cn('min-w-0 flex-1 truncate', nodesProbed && n.ok ? 'font-medium text-foreground' : 'text-muted-foreground')}
                       title={n.name}
                     >
                       {n.name}
                     </span>
+                    {selectButton && <span className="ml-auto flex shrink-0 items-center">{selectButton}</span>}
                   </span>
-                  {selection(n)}
-                  <Badge plain>{n.protocol ?? n.transport} · {n.subscribed ? '订阅' : '手动'}</Badge>
-                  <span className="flex shrink-0 justify-end text-right sm:w-[230px]">
+                  <span className="flex shrink-0 justify-center sm:w-[112px]">
+                    <Badge plain className="sm:w-[108px] sm:justify-center">{n.protocol ?? n.transport} · {n.subscribed ? '订阅' : '手动'}</Badge>
+                  </span>
+                  <span className="flex shrink-0 items-center justify-end text-right sm:w-[172px]">
                     {n.supported === false ? (
-                      <span className="text-xs text-muted-foreground">{n.reason || '参数不兼容'}</span>
+                      <span className="truncate text-xs text-muted-foreground" title={n.reason || '参数不兼容'}>{n.reason || '参数不兼容'}</span>
                     ) : pilot ? (
-                      <span className="inline-flex items-center gap-1.5">
-                        {(testing || n.measuring) && <RefreshCw className="size-3 animate-spin text-faint" />}
-                        <NodeLatencyPair node={n} />
-                      </span>
+                      <NodeLatencyPair node={n} />
                     ) : (
                       <ProbeReadout node={n} online={online} nodesProbed={nodesProbed} probing={nodesProbing} testing={testing} />
                     )}
@@ -532,7 +532,7 @@ export function ProviderView() {
                       title="测试此节点（Ping / URLTest）"
                       aria-label={`测试节点 ${n.name}`}
                     >
-                      <RefreshCw className={cn('size-3.5', testing && 'animate-spin')} />
+                      <RefreshCw className={cn('size-3.5', (testing || n.measuring) && 'animate-spin')} />
                     </Button>
                   </span>
                 </div>
