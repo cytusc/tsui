@@ -31,6 +31,14 @@ paths = ['''^src/offline\.rs$''']
 regexTarget = "line"
 regexes = ['''^\s*add_node\(&path,"tsubasa://alpha@127\.0\.0\.1:19002#A\\ntsubasa://beta@127\.0\.0\.1:19002#A\\ntrojan://private@127\.0\.0\.1:19003#A"\)\.unwrap\(\);\s*$''']
 
+# Six synthetic loopback nodes in the immutable remove-nodes regression fixture.
+# Require the original commit, file and fixture shape together; later commits stay scanned.
+[[rules.allowlists]]
+condition = "AND"
+commits = ["4c49460572ebd889dfd3bc0d9657ede7247e2d53"]
+paths = ['''^src/offline\.rs$''']
+regexes = ['''^tsubasa://[a-z]@127\.0\.0\.1:(?:19001#ManualA|19002#SubA|19003#SubB)$''']
+
 [[rules]]
 id = "subscription-url"
 description = "Subscription URL with a token or private path"
