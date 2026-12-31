@@ -419,23 +419,46 @@ impl Plan {
         }
     }
     pub(super) fn prepare(exe: &Path, raw: &str, active: &str) -> Result<Self, String> {
+        Self::prepare_selection(exe, raw, active, None)
+    }
+
+    pub(super) fn prepare_refresh(
+        exe: &Path,
+        raw: &str,
+        original: &str,
+        active: &str,
+    ) -> Result<Self, String> {
+        Self::prepare_selection(exe, raw, active, Some(original))
+    }
+
+    fn prepare_selection(
+        exe: &Path,
+        raw: &str,
+        active: &str,
+        original: Option<&str>,
+    ) -> Result<Self, String> {
         let version = version(exe)?;
         let reservation =
             TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| "无法分配 TsuLab 控制端口")?;
         let address = reservation
             .local_addr()
             .map_err(|_| "无法读取 TsuLab 控制端口")?;
-        let Projection {
-            config,
-            nodes,
-            proxy_address,
-        } = lab::project_with(raw, address, active, |entries| {
+        let inspect_nodes = |entries: &[String]| {
             if matches!(version.as_str(), "0.1.2" | "0.1.1" | "0.1.0") {
                 Ok(vec![])
             } else {
                 inspect(exe, entries)
             }
-        })?;
+        };
+        let Projection {
+            config,
+            nodes,
+            proxy_address,
+        } = if let Some(original) = original {
+            lab::project_refresh_from_with(raw, original, address, active, inspect_nodes)
+        } else {
+            lab::project_with(raw, address, active, inspect_nodes)
+        }?;
         let tun = config["mode"].as_str() == Some("adapter");
         if tun {
             super::pilot::tun_available(exe)?;
@@ -468,6 +491,9 @@ impl Plan {
     }
 
     pub(super) fn selection_key(&self, name: &str) -> String {
+        if name == "direct" {
+            return name.to_owned();
+        }
         self.nodes
             .iter()
             .find(|n| n["name"] == name && n["persistent"] == true && n["supported"] == true)

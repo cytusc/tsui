@@ -169,6 +169,57 @@ pub fn project_with(
     active: &str,
     inspect: impl FnOnce(&[String]) -> Result<Vec<Value>, String>,
 ) -> Result<Projection, String> {
+    project_with_selection(raw, control, active, inspect, false)
+}
+
+pub fn project_refresh_with(
+    raw: &str,
+    control: SocketAddr,
+    active: &str,
+    inspect: impl FnOnce(&[String]) -> Result<Vec<Value>, String>,
+) -> Result<Projection, String> {
+    project_with_selection(raw, control, active, inspect, true)
+}
+
+pub fn project_refresh_from_with(
+    raw: &str,
+    original: &str,
+    control: SocketAddr,
+    active: &str,
+    mut inspect: impl FnMut(&[String]) -> Result<Vec<Value>, String>,
+) -> Result<Projection, String> {
+    if active == "direct" || active.starts_with("@tsui:") {
+        return project_refresh_with(raw, control, active, inspect);
+    }
+    let input = original
+        .trim_start_matches('\u{feff}')
+        .parse::<DocumentMut>()
+        .map_err(|_| "Yamabiko 配置不是有效的 TOML")?;
+    let old = catalog(&input, &mut inspect)?;
+    let selected = match old.active(&input, active) {
+        Ok("direct") => "direct".to_owned(),
+        Ok(name) => old
+            .nodes
+            .iter()
+            .find(|node| node["supported"] == true && node["name"] == name)
+            .and_then(|node| node["id"].as_str())
+            .map(|id| format!("@tsui:{id}"))
+            .ok_or("无法读取原节点标识")?,
+        Err(_) if active.is_empty() && input.get("active").is_none() && old.names.is_empty() => {
+            String::new()
+        }
+        Err(_) => "direct".to_owned(),
+    };
+    project_refresh_with(raw, control, &selected, inspect)
+}
+
+fn project_with_selection(
+    raw: &str,
+    control: SocketAddr,
+    active: &str,
+    inspect: impl FnOnce(&[String]) -> Result<Vec<Value>, String>,
+    refresh: bool,
+) -> Result<Projection, String> {
     let raw = raw.trim_start_matches('\u{feff}');
     let input = raw
         .parse::<DocumentMut>()
@@ -191,7 +242,11 @@ pub fn project_with(
         return Err("TsuLab 需要不同的回环代理与 IPv4 控制地址".into());
     }
     let catalog = catalog(&input, inspect)?;
-    let current = catalog.active(&input, active)?.to_owned();
+    let current = match catalog.active(&input, active) {
+        Ok(current) => current.to_owned(),
+        Err(_) if refresh && !catalog.names.is_empty() => "direct".to_owned(),
+        Err(error) => return Err(error),
+    };
     let Catalog {
         nodes,
         names,
@@ -246,6 +301,9 @@ impl Catalog<'_> {
         } else {
             active
         };
+        if active == "direct" {
+            return Ok("direct");
+        }
         if let Some(id) = active.strip_prefix("@tsui:") {
             return self
                 .nodes
@@ -466,7 +524,9 @@ pub fn catalog(
             continue;
         }
         let id = identity(url.as_str());
-        let label = if counts.get(&name).copied().unwrap_or(0) > 1 {
+        let label = if name == "direct" {
+            format!("direct [{endpoint} {}]", &id[..12])
+        } else if counts.get(&name).copied().unwrap_or(0) > 1 {
             if endpoints.get(&(name.clone(), endpoint.clone())) == Some(&1) {
                 format!("{name} [{endpoint}]")
             } else {
@@ -581,6 +641,112 @@ pub fn catalog(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refresh_resolves_legacy_name_against_original_connection() {
+        let control = "127.0.0.1:19361".parse().unwrap();
+        let original = "mode='proxy'\nnodes=['tsubasa://fixture@127.0.0.1:443#A']";
+        let refresh = |raw: &str, active: &str| {
+            project_refresh_from_with(raw, original, control, active, |_| Ok(vec![]))
+                .unwrap()
+                .config["active"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(refresh(original, "A"), "A");
+        assert_eq!(refresh(&original.replace("#A", "#B"), "A"), "B");
+        for changed in [
+            original.replace(":443", ":444"),
+            original.replace("fixture@", "changed@"),
+        ] {
+            assert_eq!(refresh(&changed, "A"), "direct");
+            assert_eq!(refresh(&changed, ""), "direct");
+        }
+        assert_eq!(refresh(original, "direct"), "direct");
+        let initial =
+            project_refresh_from_with(original, "mode='proxy'\nnodes=[]", control, "", |_| {
+                Ok(vec![])
+            })
+            .unwrap();
+        assert_eq!(initial.config["active"].as_str(), Some("A"));
+        assert!(project(&original.replace("#A", "#B"), control, "A").is_err());
+    }
+
+    #[test]
+    fn refresh_preserves_identity_and_falls_back_to_direct() {
+        let control = "127.0.0.1:19361".parse().unwrap();
+        let raw = "mode='proxy'\nnodes=['tsubasa://fixture@127.0.0.1:443#A']\n[tsui-extra]\nsalt='fixture'";
+        let original = project(raw, control, "A").unwrap();
+        let selected = format!("@tsui:{}", original.nodes[0]["id"].as_str().unwrap());
+        let refresh = |source: &str, active: &str| {
+            project_refresh_with(source, control, active, |_| Ok(vec![]))
+        };
+        assert_eq!(
+            refresh(raw, &selected).unwrap().config["active"].as_str(),
+            Some("A")
+        );
+        for changed in [
+            raw.replace(":443", ":444"),
+            raw.replace("fixture@", "changed@"),
+            raw.replace("#A", "#B"),
+        ] {
+            let fallback = refresh(&changed, &selected).unwrap();
+            // A label-only change retains identity; endpoint or credential changes do not.
+            let expected = if changed.contains("#B") {
+                "B"
+            } else {
+                "direct"
+            };
+            assert_eq!(fallback.config["active"].as_str(), Some(expected));
+            assert_eq!(fallback.config["nodes"].as_array().unwrap().len(), 1);
+        }
+        let stale_name = format!("{raw}\n").replace("#A", "#B");
+        assert!(project(&stale_name, control, "A").is_err());
+        assert_eq!(
+            refresh(&stale_name, "A").unwrap().config["active"].as_str(),
+            Some("direct")
+        );
+        assert_eq!(
+            refresh(raw, "direct").unwrap().config["active"].as_str(),
+            Some("direct")
+        );
+        assert_eq!(
+            project(raw, control, "direct").unwrap().config["active"].as_str(),
+            Some("direct")
+        );
+        let old_config_active = raw.replace("mode='proxy'", "mode='proxy'\nactive='missing'");
+        assert_eq!(
+            refresh(&old_config_active, "").unwrap().config["active"].as_str(),
+            Some("direct")
+        );
+        let tun = raw
+            .replace("mode='proxy'", "mode='adapter'")
+            .replace(":443", ":444");
+        let tun = refresh(&tun, &selected).unwrap();
+        assert_eq!(tun.config["active"].as_str(), Some("direct"));
+        assert_eq!(tun.config["mode"].as_str(), Some("adapter"));
+        assert!(refresh("mode='proxy'\nnodes=[]", &selected).is_err());
+        assert!(refresh("invalid TOML", &selected).is_err());
+    }
+
+    #[test]
+    fn direct_named_proxy_has_a_distinct_runtime_label() {
+        let raw = "mode='proxy'\nnodes=['tsubasa://fixture@127.0.0.1:443#direct']\n[tsui-extra]\nsalt='fixture'";
+        let control = "127.0.0.1:19361".parse().unwrap();
+        let projected = project(raw, control, "").unwrap();
+        let name = projected.nodes[0]["name"].as_str().unwrap();
+        assert_ne!(name, "direct");
+        let id = format!("@tsui:{}", projected.nodes[0]["id"].as_str().unwrap());
+        assert_eq!(
+            project(raw, control, &id).unwrap().config["active"].as_str(),
+            Some(name)
+        );
+        assert_eq!(
+            project(raw, control, "direct").unwrap().config["active"].as_str(),
+            Some("direct")
+        );
+    }
 
     #[test]
     fn explicit_lab_selection_preserves_legacy_defaults() {

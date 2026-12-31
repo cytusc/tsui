@@ -383,14 +383,57 @@ pub(super) fn switch_cached(shared: &Shared, core: &Path, tag: &str) -> Result<(
     Ok(())
 }
 
+fn publish_selection(
+    previous: &Selection,
+    next: &Selection,
+    mut persist: impl FnMut(&Selection) -> Result<(), String>,
+    publish: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let changed = previous.active != next.active;
+    if changed {
+        persist(next)?;
+    }
+    if let Err(error) = publish() {
+        if changed && let Err(restore) = persist(previous) {
+            return Err(format!("{error}，恢复节点选择失败：{restore}"));
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn active_stale(error: &str) -> bool {
+    matches!(
+        error,
+        "所选节点已变化，请重新选择" | "TsuLab 当前节点已不可用，请重新选择节点"
+    )
+}
+
 pub(super) fn restart(shared: &Shared) -> Result<(), String> {
     let mut state = shared.pilot.lock().expect("pilot state");
     let previous = state.previous();
-    let next = plan(shared, &state.selected.active)?;
+    let next = match plan(shared, &state.selected.active) {
+        Ok(next) => next,
+        Err(error) if active_stale(&error) => {
+            // 旧节点身份失效时显式回退直连，不自动选择其他代理。
+            plan(shared, "direct")?
+        }
+        Err(error) => return Err(error),
+    };
+    let mut selection = state.selected.clone();
+    selection.active = next.selection_key(&next.active);
     state.stop()?;
-    match next.launch(&exe(shared)) {
+    let result = next.launch(&exe(shared)).and_then(|mut process| {
+        if let Err(error) = save(shared, &selection) {
+            process.stop()?;
+            return Err(error);
+        }
+        Ok(process)
+    });
+    match result {
         Ok(process) => {
             state.process = Some(process);
+            state.selected = selection;
             state.error = None;
             Ok(())
         }
@@ -641,11 +684,13 @@ pub(super) fn post(shared: &Shared, route: &str, body: &Value) -> Result<Value, 
             let name = body["exit"].as_str().ok_or("没有指定 TsuLab 节点")?;
             let mut selection = state.selected.clone();
             let process = state.online().ok_or("TsuLab 未运行")?;
-            if !process.plan.nodes.iter().any(|node| {
-                node["supported"] == true
-                    && node["name"] == name
-                    && (body["id"].is_null() || node["id"] == body["id"])
-            }) {
+            if name != "direct"
+                && !process.plan.nodes.iter().any(|node| {
+                    node["supported"] == true
+                        && node["name"] == name
+                        && (body["id"].is_null() || node["id"] == body["id"])
+                })
+            {
                 return Err("该节点当前不可用".into());
             }
             process.switch(name)?;
@@ -747,13 +792,25 @@ pub(super) fn post(shared: &Shared, route: &str, body: &Value) -> Result<Value, 
                     let plan = state.online().map(|process| &process.plan);
                     save_settings(config, &candidate, &original, route, body, plan)?
                 };
-                let next = Plan::prepare(
-                    &exe(shared),
-                    &super::read_kernel_config(&candidate)?,
-                    &state.selected.active,
-                )?;
+                let node_change = matches!(
+                    route,
+                    "subscribe" | "subscribe/remove" | "nodes/add" | "nodes/remove"
+                );
+                let candidate_raw = super::read_kernel_config(&candidate)?;
+                let next = if node_change {
+                    Plan::prepare_refresh(
+                        &exe(shared),
+                        &candidate_raw,
+                        &original,
+                        &state.selected.active,
+                    )
+                } else {
+                    Plan::prepare(&exe(shared), &candidate_raw, &state.selected.active)
+                }?;
+                let mut selection = state.selected.clone();
+                selection.active = next.selection_key(&next.active);
                 let previous = state.previous();
-                let publish = || {
+                let publish_config = || {
                     if offline::managed_source(config)? != original {
                         return Err("源配置已变化，请重试".to_owned());
                     }
@@ -764,8 +821,18 @@ pub(super) fn post(shared: &Shared, route: &str, body: &Value) -> Result<Value, 
                         _ => offline::publish_settings(config, &candidate, &original),
                     }
                 };
+                let old_selection = state.selected.clone();
+                let publish = || {
+                    publish_selection(
+                        &old_selection,
+                        &selection,
+                        |selected| save(shared, selected),
+                        publish_config,
+                    )
+                };
                 if previous.is_none() {
                     publish()?;
+                    state.selected = selection;
                     return finish_settings(config, route, body, changed);
                 }
                 state.stop()?;
@@ -779,6 +846,7 @@ pub(super) fn post(shared: &Shared, route: &str, body: &Value) -> Result<Value, 
                 match result {
                     Ok(process) => {
                         state.process = Some(process);
+                        state.selected = selection;
                         state.error = None;
                         finish_settings(config, route, body, changed)
                     }
@@ -973,7 +1041,76 @@ pub(super) fn operation<T>(
 
 #[cfg(test)]
 mod tests {
-    use super::probe_query;
+    use super::{active_stale, probe_query, publish_selection};
+    use crate::lab::Selection;
+
+    #[test]
+    fn direct_selection_is_committed_with_config_or_restored() {
+        use std::cell::RefCell;
+        let previous = Selection {
+            active: "@tsui:old".into(),
+            ..Selection::default()
+        };
+        let next = Selection {
+            active: "direct".into(),
+            ..previous.clone()
+        };
+        for success in [true, false] {
+            let stored = RefCell::new(previous.active.clone());
+            let result = publish_selection(
+                &previous,
+                &next,
+                |selection| {
+                    *stored.borrow_mut() = selection.active.clone();
+                    Ok(())
+                },
+                || {
+                    assert_eq!(*stored.borrow(), "direct");
+                    if success {
+                        Ok(())
+                    } else {
+                        Err("publish failed".into())
+                    }
+                },
+            );
+            assert_eq!(result.is_ok(), success);
+            assert_eq!(
+                *stored.borrow(),
+                if success { "direct" } else { "@tsui:old" }
+            );
+        }
+        let result = publish_selection(
+            &previous,
+            &next,
+            |_| Err("save failed".into()),
+            || panic!("configuration must not publish when selection cannot be saved"),
+        );
+        assert_eq!(result.unwrap_err(), "save failed");
+        let result = publish_selection(
+            &previous,
+            &next,
+            |selection| {
+                if selection.active == "direct" {
+                    Ok(())
+                } else {
+                    Err("restore failed".into())
+                }
+            },
+            || Err("publish failed".into()),
+        );
+        assert_eq!(
+            result.unwrap_err(),
+            "publish failed，恢复节点选择失败：restore failed"
+        );
+    }
+
+    #[test]
+    fn active_stale_matches_only_selection_errors() {
+        assert!(active_stale("所选节点已变化，请重新选择"));
+        assert!(active_stale("TsuLab 当前节点已不可用，请重新选择节点"));
+        assert!(!active_stale("没有可用于 TsuLab 的兼容节点"));
+        assert!(!active_stale("TsuLab 配置预检失败"));
+    }
 
     #[test]
     fn probe_query_maps_modes() {
