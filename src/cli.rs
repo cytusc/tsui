@@ -210,7 +210,7 @@ pub fn run() -> Result<(), String> {
     if let Some((_, port, true)) = &panel
         && !elevated_run
         && !local_pilot
-        && !crate::tray::pilot_preferred()
+        && !(crate::tray::pilot_preferred() && crate::tray::pilot_preferred_proxy())
         && !crate::tray::is_elevated()
     {
         if crate::web::panel_already_running(*port) {

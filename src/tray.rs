@@ -1128,6 +1128,15 @@ pub(crate) fn pilot_preferred() -> bool {
     lab_process::load(config_path().as_deref()).lab()
 }
 
+/// TsuLab 仅在代理模式（`mode = "proxy"` 或显式 `socks-listen`）下可免管理员权限启动；
+/// 受管 TUN 仍需提权，否则启动后预检会报「受管 TUN 需要管理员权限」。
+pub(crate) fn pilot_preferred_proxy() -> bool {
+    let Some(path) = config_path() else {
+        return false;
+    };
+    read_kernel_config(&path).is_ok_and(|raw| crate::config::is_proxy_config(&raw))
+}
+
 pub(crate) fn pilot_selected() -> bool {
     SHARED.get().is_some_and(pilot::selected)
 }
