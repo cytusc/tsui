@@ -25,6 +25,8 @@ Linux 部署的控制桥可将 `/config/fields` 投影为网关 `mode = "adapter
 
 本仓没有宣称 Lab 的 Linux 原生 TUN 或原生直连出口完成验收。Windows 托盘的受管 Lab 配置投影与进程恢复仍使用[原试点入口](tsu-lab-pilot.md)。
 
+已有外置桥接部署的[监督器源码与维护说明](../deploy/tsu-lab/README.md)显式将 tun2proxy 会话上限设为 1024。其默认 200 个会话由 TCP、UDP 共用，满额丢弃新会话时可表现为 TLS 重置和页面重试。该参数属于外置入口，不修改 Lab SOCKS 或路由协议；仅更新 Lab 或 TSUI 二进制不会更新独立部署的监督器。
+
 ## 验证与部署口径
 
 `src/api/tests.rs` 使用系统分配的回环 HTTP 端口，固定原生 Lab 和外置网关的状态、配置白名单、订阅摘要、默认直连、分流组选点及失败响应。测试不启动真实内核、下载订阅、创建 TUN 或调用 systemd。
